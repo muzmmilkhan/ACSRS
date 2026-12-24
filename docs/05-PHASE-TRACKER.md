@@ -59,7 +59,7 @@
 | P0-04 | Choose the primary production cloud; create cloud accounts and quotas | HLD §15, BRD §12 | PLAT | W1 | P0-01 | ⬜ |
 | P0-05 | Architecture sign-off of BRD/PRD/HLD/LLD | BRD §1.2 | PM | W2 | P0-01, P0-02 | ⬜ |
 | P0-06 | `git init`, monorepo scaffold, branch protection, CODEOWNERS | LLD §2 | PLAT | W1 | – | 🟨 |
-| P0-07 | CI skeleton: ruff, mypy, pytest, eslint, tsc, vitest | LLD §25.5 | PLAT | W2 | P0-06 | ⬜ |
+| P0-07 | CI skeleton: ruff, mypy, pytest, eslint, tsc, vitest | LLD §25.5 | PLAT | W2 | P0-06 | 🟨 |
 | P0-08 | Docker Compose local stack (Postgres, Redis, Qdrant, OTel, Langfuse) | LLD §25.2 | PLAT | W2 | P0-06 | ⬜ |
 | P0-09 | Fill in the CLAUDE.md **Commands** section (build, test, lint, local stack) | CLAUDE.md | PLAT | W2 | P0-07, P0-08 | ⬜ |
 | P0-10 | Gold eval datasets v0: 200 classification items, 50 RAG Q&A items | LLD §21.1 | AI / QA | W2 | P0-03 | ⬜ |
@@ -236,10 +236,11 @@ flowchart LR
 
 | Date | Task | Issue | Impact | Owner | Resolution | Status |
 |---|---|---|---|---|---|---|
-| | | | | | | |
+| 2026-12-25 | P0-07 | Local package indexes (uv and npm) are internal mirrors; lock files built from them point at URLs GitHub Actions can't reach, and the uv mirror lacks `langchain>=1.7.1` | CI can't run until `apps/api/uv.lock` and `apps/web/package-lock.json` are generated against public PyPI / npmjs | Repo owner | Generate both lock files against the public registries | ⛔ Open |
 
 ## 10. Decisions Log
 
 | Date | Decision | Context / Task | Decided by |
 |---|---|---|---|
-| | | | |
+| 2026-12-25 | Backend lives in `apps/api/` (uv app, not a package) on Python 3.13; HLD §18, LLD §25.1 and CLAUDE.md updated from 3.12 | P0-07 | Repo owner |
+| 2026-12-25 | Frontend CI runs on a minimal TypeScript skeleton until the Next.js app lands; TypeScript pinned to `~6.0.3` because typescript-eslint 8 supports `<6.1` | P0-07 | Repo owner |

@@ -17,7 +17,7 @@ The docs are long. Grep for `^## ` headings and requirement IDs (`BR-`, `FR-`, `
 
 ## Key decisions (do not change without an ADR in HLD §19)
 
-- Stack: Next.js + FastAPI (Python 3.12) + PostgreSQL 16 + Redis 7 + Qdrant + LangGraph.
+- Stack: Next.js + FastAPI (Python 3.13) + PostgreSQL 16 + Redis 7 + Qdrant + LangGraph.
 - Supervisor pattern with 6 agents: Supervisor, Customer, Knowledge/RAG, Troubleshooting, Resolution, Escalation.
 - LLMs never call write tools. Actions go through the policy engine (LLD §14) and approval gates.
 - Hybrid retrieval (dense + sparse, RRF) + cross-encoder rerank; agentic retrieve-again loop, at most 3 iterations.
