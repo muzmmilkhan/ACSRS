@@ -1,9 +1,11 @@
 # CODEOWNERS – reviewers requested automatically on pull requests.
-# Last matching pattern wins. Replace the placeholders with real GitHub users or teams,
-# then uncomment. Owner roles follow docs/05-PHASE-TRACKER.md (BE, AI, FE, PLAT, PM, SEC).
+# Last matching pattern wins. Owner roles follow docs/05-PHASE-TRACKER.md (BE, AI, FE, PLAT, PM, SEC).
+#
+# Currently a single maintainer owns everything. When the team grows, replace the
+# placeholders in the per-area lines below with real users or teams and uncomment them.
 
-# Default owner for anything not matched below
-# *                       <default-owner>
+# Default owner for everything
+*                         @muzmmilkhan
 
 # Design docs and tracker (PM + architecture)
 # /docs/                  <pm-owner> <architect-owner>
