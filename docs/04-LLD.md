@@ -1614,6 +1614,8 @@ services:
 volumes: { pgdata: {}, qdrant: {} }
 ```
 
+> **Implemented in `infra/compose/` (P0-08).** The infrastructure services are there today; app services are added as they are built. Langfuse v3 also needs ClickHouse, MinIO (S3) and its own Redis, so those run under the optional `observability` profile. All ports bind to `127.0.0.1`. See `infra/compose/README.md`.
+
 ### 25.3 Kubernetes (Helm) Workloads
 
 | Deployment | Replicas (prod) | Autoscaling | Resources (req) |

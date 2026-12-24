@@ -60,7 +60,7 @@
 | P0-05 | Architecture sign-off of BRD/PRD/HLD/LLD | BRD §1.2 | PM | W2 | P0-01, P0-02 | ⬜ |
 | P0-06 | `git init`, monorepo scaffold, branch protection, CODEOWNERS | LLD §2 | PLAT | W1 | – | ✅ |
 | P0-07 | CI skeleton: ruff, mypy, pytest, eslint, tsc, vitest | LLD §25.5 | PLAT | W2 | P0-06 | ✅ |
-| P0-08 | Docker Compose local stack (Postgres, Redis, Qdrant, OTel, Langfuse) | LLD §25.2 | PLAT | W2 | P0-06 | ⬜ |
+| P0-08 | Docker Compose local stack (Postgres, Redis, Qdrant, OTel, Langfuse) | LLD §25.2 | PLAT | W2 | P0-06 | 🟨 |
 | P0-09 | Fill in the CLAUDE.md **Commands** section (build, test, lint, local stack) | CLAUDE.md | PLAT | W2 | P0-07, P0-08 | ⬜ |
 | P0-10 | Gold eval datasets v0: 200 classification items, 50 RAG Q&A items | LLD §21.1 | AI / QA | W2 | P0-03 | ⬜ |
 | P0-11 | Security & privacy kickoff: DPA with LLM provider, data classification, threat model | BRD §16, NFR-07/08 | SEC | W2 | – | ⬜ |
