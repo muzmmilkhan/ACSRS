@@ -224,7 +224,7 @@ Priority: **P0** = MVP must-have, **P1** = GA, **P2** = later.
 | FR-ESC-03 | Route to queues (Billing, Technical L2, Security, Legal, VIP) using skills-based routing. | P0 |
 | FR-ESC-04 | Attach a handover package: summary, timeline, customer context, diagnosis, actions tried, suggested next step. | P0 |
 | FR-ESC-05 | Send the customer a holding message with expectation setting (ETA by SLA). For RULE-04 risk types, send only the fixed, Legal-approved template for that type; no generated text. | P0 |
-| FR-ESC-06 | Notify through Slack/Teams/email/PagerDuty for P1. | P1 |
+| FR-ESC-06 | Notify through Slack/Teams/email; page the on-call (PagerDuty) for P1 and re-page if not acknowledged within 5 minutes (RULE-03). | P0 |
 | FR-ESC-07 | Track escalation SLA; re-escalate when breached. | P1 |
 
 ### 4.8 Supervisor Agent / Orchestration (FR-ORC)
@@ -399,8 +399,8 @@ Priority: **P0** = MVP must-have, **P1** = GA, **P2** = later.
 | System | Purpose | Interface |
 |---|---|---|
 | LLM provider | Reasoning, generation, classification | HTTPS API through an LLM gateway |
-| Embedding model | Vector embeddings | API or self-hosted |
-| Reranker | Cross-encoder reranking | API or self-hosted |
+| Embedding model | Vector embeddings | Self-hosted BGE-M3; API as fallback (Q6) |
+| Reranker | Cross-encoder reranking | Self-hosted BGE reranker; API as fallback (Q6) |
 | CRM (e.g., Salesforce/HubSpot) | Customer profile | MCP server / REST |
 | Billing (e.g., Stripe) | Invoices, refunds | MCP server |
 | Order Management | Orders, shipping | MCP server |

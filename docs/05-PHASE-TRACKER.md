@@ -123,7 +123,7 @@
 | P1-26 | MCP servers with read tools for CRM, billing and orders (mock adapters) | LLD §11.1 | BE | W7 | P1-01 | ⬜ |
 | P1-27 | Customer agent (read-only context through MCP, Redis cache) | FR-CUS-01..05, LLD §11.2 | AI | W8 | P1-26, P1-24 | ⬜ |
 | P1-28 | Resolution agent v1: plan + draft reply only (co-pilot mode) | FR-RES-01/05/06 | AI | W9 | P1-22, P1-27 | ⬜ |
-| P1-29 | Rule-based escalation + Escalation agent + handover package + holding message | FR-ESC-01..05, RULE-04 | AI | W9 | P1-25, P1-16 | ⬜ |
+| P1-29 | Rule-based escalation + Escalation agent + handover package + holding message + P1 on-call paging with 5-min re-page | FR-ESC-01..06, RULE-03, RULE-04 | AI | W9 | P1-25, P1-16 | ⬜ |
 | P1-30 | Ticket summaries (handover, closure) | FR-LRN-01, LLD §9 | AI | W10 | P1-24 | ⬜ |
 | P1-31 | Short-term conversation memory in Redis + rolling summary | FR-MEM-01, LLD §5, §13.1 | AI | W8 | P1-24 | ⬜ |
 
@@ -174,7 +174,7 @@
 | P2-15 | Feedback capture: thumbs, CSAT, draft-edit tracking | FR-LRN-02 | FE / BE | W17 | P1-34 | ⬜ |
 | P2-16 | Learning jobs: index resolved tickets, nightly KB mining | FR-LRN-03, LLD §18 | AI | W18 | P1-21, P2-15 | ⬜ |
 | P2-17 | KB review workflow UI (publish / reject AI-drafted articles) | FR-UI-08, RULE-08 | FE | W18 | P2-16 | ⬜ |
-| P2-18 | Escalation notifications (Slack/Teams/PagerDuty) + SLA monitor | FR-ESC-06/07 | BE | W18 | P1-29 | ⬜ |
+| P2-18 | Escalation notifications (Slack/Teams/email) + SLA monitor and re-escalation | FR-ESC-06/07 | BE | W18 | P1-29 | ⬜ |
 | P2-19 | Eval datasets: e2e scenarios + safety red-team; action-correctness metrics | LLD §21.1–21.2 | AI / QA | W18 | P1-41 | ⬜ |
 | P2-20 | Helm chart; deploy to primary cloud (dev, staging) | LLD §25.3, HLD §14 | PLAT | W19 | P0-04 | ⬜ |
 | P2-21 | **Beta exit review (M2)** | BRD §15 | PM | W20 | all P2 | ⬜ |

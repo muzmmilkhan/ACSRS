@@ -6,7 +6,7 @@
 | Date | 2026-12-25 |
 | Scope | BRD v1.1, PRD v1.1, HLD v1.1, LLD v1.1, decision sheet ACSRP-DEC-001, and the files already built (`infra/compose`, `.github/workflows/ci.yml`, `apps/api/pyproject.toml`) |
 | Method | Two independent read-only reviews: (A) requirements traceability and decision consistency, (B) internal design consistency. Blockers spot-checked against the text. |
-| Verdict | **Not ready for sign-off.** 6 blockers and 17 major findings (all fixed, see Fix log); 6 minor findings open. |
+| Verdict | **Not ready for sign-off.** All 29 findings fixed (see Fix log); verification pass pending. |
 
 **Severity:** **Blocker** = would break the implementation, security or an approved rule; fix before sign-off. **Major** = fix before Phase 1 starts. **Minor** = fix when the section is next touched.
 
@@ -44,17 +44,23 @@
 | AR-21 | Roadmap conflicts: Beta exit needs ≥ 30% autonomous resolution but autopilot starts at GA; BR-04 wants 5 languages in Phase 2, roadmaps say Phase 4 / v1.x | BRD §15, BR-04; PRD §9 | Align (decision needed) | ✅ |
 | AR-22 | Quality targets differ: classification "≥ 92%" (BRD) vs "macro-F1 ≥ 0.90" (LLD); hallucination < 2% (BRD) vs faithfulness ≥ 0.95 (NFR-10) | BRD §4, §9; PRD NFR-10; LLD §21.2 | One metric and number for each, defined the same everywhere (decision needed) | ✅ |
 | AR-23 | Retention (RULE-10) has no job; erasure (BR-24, NFR-08) covers only memory, not tickets, messages, attachments or vectors; no consent or subject-access design | LLD §13.2, §18 | Retention/anonymisation job; full data-subject erasure and access workflow | ✅ |
+| AR-24 | CHECKs on `tickets.status` (§3.3 states), `tickets.queue`, `escalations.queue`/`priority`; `required_role` CHECK added with AR-06 | LLD §4.2 |
+| AR-25 | One name each: `resume_agent`, `approval.pending`; `system` queue in §5 and the compose sketch; §25.2 and §25.5 marked as targets and point to the real files | LLD §5, §19, §25.2, §25.5 |
+| AR-26 | Matrix rows for BR-01, BR-04, BR-14, BR-24, BR-26, BR-29, BR-30 | LLD §28 |
+| AR-27 | FR-ESC-06 is P0 with re-paging; `sla_monitor` handles the 5-minute P1 acknowledgement | PRD FR-ESC-06; LLD §18.1 |
+| AR-28 | Embeddings and reranker self-hosted, API fallback | PRD §11 |
+| AR-29 | BR-22 includes Senior Agent; new `kb:publish` (Knowledge Manager only) for AI-generated articles | BRD BR-22; LLD §7.2, §16.3 |
 
 ## Minor
 
 | ID | Finding | Where | Suggested fix | Status |
 |---|---|---|---|---|
-| AR-24 | `tickets.status`, `queue`, `priority`, `required_role` have no CHECK constraints although the code uses fixed values | LLD §4.2 | Add CHECKs matching §3.3 and §9 | ⬜ |
-| AR-25 | Naming drift (`resume_agent_run`/`resume_agent`, `approval.pending`/`action.pending`, `system` queue missing from §5 and compose); §25.2 and §25.5 sketches differ from the real compose file and CI | LLD §5, §8.4, §18, §19, §25 | Use one name each; point §25.2/§25.5 at the real files | ⬜ |
-| AR-26 | BR-01, BR-04, BR-14, BR-24, BR-26, BR-29, BR-30 are missing from the traceability matrix | LLD §28 | Add the rows | ⬜ |
-| AR-27 | RULE-03 paging is needed from the MVP, but FR-ESC-06 (PagerDuty for P1) is a GA item; no P1 5-minute acknowledgement timer | PRD FR-ESC-06; LLD §18 | Make FR-ESC-06 P0; add the P1 timer to `sla_monitor` | ⬜ |
-| AR-28 | PRD dependencies still list embeddings/reranker as "API or self-hosted" | PRD §11 | Self-hosted, API fallback (Q6) | ⬜ |
-| AR-29 | BR-22 roles omit Senior agent (needed by RULE-01); Admin has `kb:manage` and could publish AI articles, against RULE-08 | BRD BR-22; LLD §16.3 | Add Senior agent; restrict publishing to Knowledge Manager | ⬜ |
+| AR-24 | `tickets.status`, `queue`, `priority`, `required_role` have no CHECK constraints although the code uses fixed values | LLD §4.2 | Add CHECKs matching §3.3 and §9 | ✅ |
+| AR-25 | Naming drift (`resume_agent_run`/`resume_agent`, `approval.pending`/`action.pending`, `system` queue missing from §5 and compose); §25.2 and §25.5 sketches differ from the real compose file and CI | LLD §5, §8.4, §18, §19, §25 | Use one name each; point §25.2/§25.5 at the real files | ✅ |
+| AR-26 | BR-01, BR-04, BR-14, BR-24, BR-26, BR-29, BR-30 are missing from the traceability matrix | LLD §28 | Add the rows | ✅ |
+| AR-27 | RULE-03 paging is needed from the MVP, but FR-ESC-06 (PagerDuty for P1) is a GA item; no P1 5-minute acknowledgement timer | PRD FR-ESC-06; LLD §18 | Make FR-ESC-06 P0; add the P1 timer to `sla_monitor` | ✅ |
+| AR-28 | PRD dependencies still list embeddings/reranker as "API or self-hosted" | PRD §11 | Self-hosted, API fallback (Q6) | ✅ |
+| AR-29 | BR-22 roles omit Senior agent (needed by RULE-01); Admin has `kb:manage` and could publish AI articles, against RULE-08 | BRD BR-22; LLD §16.3 | Add Senior agent; restrict publishing to Knowledge Manager | ✅ |
 
 ## Dismissed
 

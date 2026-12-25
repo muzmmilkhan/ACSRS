@@ -248,7 +248,9 @@ CREATE TABLE tickets (
   customer_id     UUID REFERENCES customers(id),
   channel         TEXT NOT NULL CHECK (channel IN ('chat','email','api','app')),
   subject         TEXT,
-  status          TEXT NOT NULL DEFAULT 'new',
+  status          TEXT NOT NULL DEFAULT 'new'
+                  CHECK (status IN ('new','ai_processing','awaiting_customer','awaiting_approval',
+                                    'escalated','human_handling','resolved','closed')),  -- §3.3
   category        TEXT,
   intent          TEXT,
   severity        TEXT CHECK (severity IN ('P1','P2','P3','P4')),
@@ -257,7 +259,7 @@ CREATE TABLE tickets (
   classification_confidence NUMERIC(4,3),
   mode            TEXT NOT NULL DEFAULT 'copilot' CHECK (mode IN ('copilot','autopilot','human')),
   assignee_id     UUID REFERENCES users(id),
-  queue           TEXT,
+  queue           TEXT CHECK (queue IN ('billing','technical_l2','security','legal','vip','general')),  -- §9 EscalationDecision.queue
   sla_due_at      TIMESTAMPTZ,
   resolution_type TEXT CHECK (resolution_type IN ('auto','assisted','human')),
   external_ref    TEXT,                       -- email thread id / ext ticket id
@@ -384,8 +386,8 @@ CREATE TABLE escalations (
   ticket_id     UUID NOT NULL REFERENCES tickets(id),
   reason_codes  TEXT[] NOT NULL,             -- SECURITY, LEGAL, LOW_CONFIDENCE, VIP_NEGATIVE, CUSTOMER_REQUEST...
   risk_score    NUMERIC(4,3) NOT NULL,
-  queue         TEXT NOT NULL,
-  priority      TEXT NOT NULL,
+  queue         TEXT NOT NULL CHECK (queue IN ('billing','technical_l2','security','legal','vip','general')),
+  priority      TEXT NOT NULL CHECK (priority IN ('P1','P2','P3','P4')),
   handover      JSONB NOT NULL,              -- HandoverPackage
   status        TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','acknowledged','resolved')),
   sla_due_at    TIMESTAMPTZ NOT NULL,
@@ -597,7 +599,7 @@ The `langgraph-checkpoint-postgres` `AsyncPostgresSaver` is used. It creates the
 | `idem:http:{key}` | STRING | 24 h | HTTP Idempotency-Key response cache |
 | `ws:ticket:{ticket_id}` | PUB/SUB channel | – | Stream tokens/events to clients |
 | `ws:tenant:{tenant_id}:events` | PUB/SUB channel | – | Dashboard events (new ticket, approval) |
-| `queue:*` | Celery/ARQ internals | – | Job queues: `agent`, `ingest`, `learn`, `eval`, `notify` |
+| `queue:*` | Celery internals | – | Job queues: `agent`, `ingest`, `learn`, `eval`, `notify`, `system`, plus `dlq` (§18) |
 | `session:widget:{sid}` | HASH | 2 h | Customer widget session |
 | `revoked:jti:{jti}` | STRING | token exp | JWT revocation list |
 
@@ -693,7 +695,7 @@ The `langgraph-checkpoint-postgres` `AsyncPostgresSaver` is used. It creates the
 | GET | `/kb/search` | Debug search (hybrid + rerank) | `kb:read` |
 | GET | `/kb/gaps` | KB gap report | `kb:read` |
 | GET | `/kb/review` | AI-generated articles to review | `kb:manage` |
-| POST | `/kb/review/{doc_id}/decision` | Publish/reject | `kb:manage` |
+| POST | `/kb/review/{doc_id}/decision` | Publish/reject (RULE-08) | `kb:publish` |
 | POST | `/feedback` | Submit feedback | `feedback:create`, or a widget session for customer CSAT/thumbs |
 | GET | `/analytics/kpis?from&to` | KPI aggregates | `analytics:read` |
 | GET/PUT | `/admin/policies/{id}` | Read/update policy (versioned) | `admin:policies` |
@@ -1632,7 +1634,8 @@ sequenceDiagram
 | privacy:export / privacy:erase (§13.3) | – | – | ✔ | – | ✔ | – | – |
 | feedback:create | ✔ | ✔ | ✔ | ✔ | ✔ | – | ✔ |
 | kb:read | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | – |
-| kb:manage | – | – | – | ✔ | ✔ | – | – |
+| kb:manage (sources, ingestion, drafts) | – | – | – | ✔ | ✔ | – | – |
+| kb:publish (AI-generated articles, RULE-08) | – | – | – | ✔ | – | – | – |
 | analytics:read | – | ✔ | ✔ | ✔ | ✔ | ✔ | – |
 | evals:run/read | – | – | ✔ | ✔ | ✔ | read | – |
 | admin:* (incl. `admin:policies`, `admin:users`, `admin:api_keys`, `admin:autopilot`, `admin:templates`) | – | – | – | – | ✔ | – | – |
@@ -1733,7 +1736,7 @@ Responses include `X-RateLimit-Limit`, `X-RateLimit-Remaining` and `Retry-After`
 | `notify` | `send_email / slack / pagerduty` | events | 16/pod | 30 s |
 | `eval` | `run_eval(dataset, config)` | CI / manual / nightly | 2/pod | 2 h |
 | `system` | `expire_approvals()` | every 1 min | 1 | 60 s |
-| `system` | `sla_monitor()` | every 1 min | 1 | 60 s |
+| `system` | `sla_monitor()` | every 1 min | 1 | 60 s; also pages the on-call again and alerts the Security/Support lead when a P1 escalation is not acknowledged within 5 min (RULE-03) |
 | `system` | `auto_close_resolved()` | hourly | 1 | 10 min |
 | `system` | `retention_sweep()` | daily 03:00 | 1 | 2 h |
 | `system` | `process_erasure(request_id)` | erasure request | 2 | 1 h |
@@ -1749,7 +1752,7 @@ Responses include `X-RateLimit-Limit`, `X-RateLimit-Remaining` and `Retry-After`
 
 ## 19. Streaming & Real-time
 
-- The agent worker publishes events to `ws:ticket:{id}` (Redis pub/sub). Event types: `status`, `token`, `message.completed`, `action.pending`, `escalated`.
+- The agent worker publishes events to `ws:ticket:{id}` (Redis pub/sub). Event types: `status`, `token`, `message.completed`, `approval.pending`, `escalated`.
 - The API WebSocket endpoint subscribes and forwards to authorised clients. A heartbeat runs every 25 s.
 - The dashboard subscribes to `ws:tenant:{tid}:events` for inbox and approval updates.
 - Email channel: no streaming; the complete reply is sent through the email adapter, threaded with `In-Reply-To`.
@@ -1975,15 +1978,19 @@ CMD ["gunicorn","app.main:app","-k","uvicorn.workers.UvicornWorker","-w","4","-b
 
 ### 25.2 Docker Compose (local)
 
+Target shape once the app services exist. The file in the repo is the source of truth for images, versions and ports.
+
 ```yaml
 services:
   web:      { build: { context: ., dockerfile: infra/docker/web.Dockerfile }, ports: ["3000:3000"], depends_on: [api] }
   api:      { build: { context: ., dockerfile: infra/docker/api.Dockerfile }, env_file: .env, ports: ["8000:8000"], depends_on: [postgres, redis, qdrant] }
-  worker:   { build: { context: ., dockerfile: infra/docker/api.Dockerfile }, command: celery -A app.workers worker -Q agent,ingest,learn,notify,eval -c 4, env_file: .env, depends_on: [redis, postgres] }
+  worker:   { build: { context: ., dockerfile: infra/docker/api.Dockerfile }, command: celery -A app.workers worker -Q agent,ingest,learn,notify,eval,system -c 4, env_file: .env, depends_on: [redis, postgres] }
   beat:     { build: { context: ., dockerfile: infra/docker/api.Dockerfile }, command: celery -A app.workers beat, env_file: .env }
   mcp-crm:     { build: ./mcp-servers/crm }
   mcp-billing: { build: ./mcp-servers/billing }
   mcp-orders:  { build: ./mcp-servers/orders }
+  mcp-identity: { build: ./mcp-servers/identity }
+  mcp-tickets: { build: ./mcp-servers/tickets }
   mcp-diag:    { build: ./mcp-servers/diagnostics }
   postgres: { image: postgres:16, environment: { POSTGRES_PASSWORD: dev }, volumes: [pgdata:/var/lib/postgresql/data] }
   redis:    { image: redis:7 }
@@ -2027,8 +2034,10 @@ Each of `terraform/aws`, `terraform/azure` and `terraform/gcp` implements the sa
 
 ### 25.5 CI/CD Pipeline
 
+Target pipeline. Today `.github/workflows/ci.yml` runs three jobs: `eval-datasets` (dataset schema and references), `api` (uv sync --locked, ruff check, ruff format --check, mypy, pytest -m "not integration") and `web` (npm ci, lint, typecheck, test). The other stages are added with P1-01, P1-32 and the Phase 3 deployment tasks.
+
 ```yaml
-# .github/workflows/ci.yml (outline)
+# .github/workflows/ci.yml (target outline)
 jobs:
   lint-test:   ruff, mypy, pytest (unit), eslint, tsc, vitest
   build:       docker buildx → SBOM (syft) → scan (trivy) → sign (cosign) → push
@@ -2079,16 +2088,23 @@ jobs:
 
 | BRD | PRD | HLD | LLD |
 |---|---|---|---|
+| BR-01 | FR-INT-01..06 | §4 | §7.2 widget/email/tickets endpoints, §19 |
 | BR-02/03 | FR-UND-01..07 | §5.2 Supervisor | §8.5, §9 `Classification` |
+| BR-04 | FR-UND-05 | §5.4 | §9 `Classification.language`, §12 language filter (Phase 4: P4-01) |
 | BR-05/06/08 | FR-KNW-01..11 | §6 | §6, §12 |
 | BR-07 | FR-CUS-01..05 | §5.2, §8 | §11 (crm/billing/orders) |
 | BR-09 | FR-TRB-01..06 | §5.2 | §9 `Diagnosis`, §11 diagnostics |
 | BR-10..13 | FR-RES-01..07 | §8, §9 | §14 Policy & Action Engine, §8.4 HITL |
+| BR-14 | FR-RES-05 | §5.2 Resolution | §9 `CustomerReply`, §15 commitment/groundedness checks, §22 |
 | BR-15/16 | FR-ESC-01..07 | §5.3 | §8.3 routing, §15 guardrails, `escalations` table, `message_templates` |
 | BR-17 | FR-ESC-01 (customer asks for a human), RULE-09 | §9 | §7.2 `/widget/sessions/{sid}/handoff`, §8.3 `HUMAN_REQUESTED`, §15 |
 | BR-18/19 | FR-MEM, FR-LRN-01 | §7 | §5, §13, `ticket_summaries` |
 | BR-20/21 | FR-LRN-02..04 | §13 | §18 learn queue, §21 |
 | BR-22/23 | FR-ADM-01..05 | §12 | §16, §17, `audit_log` |
+| BR-24 | NFR-08, FR-MEM-05, FR-CUS-05 | §12, §14.4 | §4.3, §10.3, §13.3, §20.1 |
 | BR-25 | §7 Guardrails | §10 | §15 |
+| BR-26 | FR-UI-09 | §13 | §7.2 `/analytics/kpis`, §20.3 |
 | BR-27 | NFR-10 | §13 | §21 |
 | BR-28 | NFR-13 | §14, §15 | §25 |
+| BR-29 | NFR-04, NFR-05, NFR-06 | §16, §17 | §18.2, §25.3 |
+| BR-30 | FR-CUS-01..05, §11 Dependencies | §8 | §11 MCP servers |

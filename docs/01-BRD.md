@@ -22,7 +22,7 @@
 | 0.1 | 2026-12-20 | Product Team | Initial draft |
 | 1.0 | 2026-12-25 | Product Team | Baseline for stakeholder review |
 | 1.1 | 2026-12-25 | Product Team | Applied Phase 0 decisions (ACSRP-DEC-001): RULE-01, -02, -03, -04, -05, -07, -09 updated |
-| 1.2 | 2026-12-25 | Product Team | Architecture review decisions (ACSRP-REV-001): BR-04 languages moved to Phase 4; autopilot for approved intents in Phase 2; quality metrics defined (BO-8, §9); data residency wording aligned with Q5 (§16) |
+| 1.2 | 2026-12-25 | Product Team | BR-22 adds Senior Agent (RULE-01). Architecture review decisions (ACSRP-REV-001): BR-04 languages moved to Phase 4; autopilot for approved intents in Phase 2; quality metrics defined (BO-8, §9); data residency wording aligned with Q5 (§16) |
 
 ### 1.2 Approvals
 
@@ -200,7 +200,7 @@ Priority: **M** = Must, **S** = Should, **C** = Could (MoSCoW).
 
 | ID | Requirement | Priority |
 |---|---|---|
-| BR-22 | All users shall be authenticated, with access controlled by role (Agent, Supervisor, Admin, Knowledge Manager, Auditor). | M |
+| BR-22 | All users shall be authenticated, with access controlled by role (Agent, Senior Agent, Supervisor, Admin, Knowledge Manager, Auditor). | M |
 | BR-23 | All AI decisions, tool calls and actions shall be logged in a tamper-evident audit trail. | M |
 | BR-24 | The system shall protect PII and comply with GDPR/CCPA (consent, data minimisation, right to erasure). | M |
 | BR-25 | The system shall apply guardrails: no harmful content, no prompt injection exploitation, no PII leakage, no unsupported promises. | M |
