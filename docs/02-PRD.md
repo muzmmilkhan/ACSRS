@@ -5,7 +5,7 @@
 | Field | Value |
 |---|---|
 | Document ID | ACSRP-PRD-001 |
-| Version | 1.1 |
+| Version | 1.2 |
 | Status | Draft for Review |
 | Date | 2026-12-25 |
 | Owner | Product Manager, AI Support |
@@ -203,7 +203,7 @@ Priority: **P0** = MVP must-have, **P1** = GA, **P2** = later.
 |---|---|---|
 | `send_password_reset` | Account | Auto |
 | `resend_verification_email` | Account | Auto |
-| `issue_refund(amount)` | Billing | ≤$50 Auto; ≤$500 Agent; >$500 Supervisor |
+| `issue_refund(amount)` | Billing | RULE-01, in USD: ≤ $50 Auto; > $50–$500 Agent; > $500–$1,000 Senior agent or Supervisor; > $1,000 Supervisor. 3+ refunds in 30 days: Supervisor |
 | `apply_credit(amount)` | Billing | Same as refund |
 | `change_subscription_plan` | Billing | Agent |
 | `cancel_subscription` | Billing | Agent (retention offer first) |
@@ -374,7 +374,8 @@ Priority: **P0** = MVP must-have, **P1** = GA, **P2** = later.
 
 **US-03 – Approve a high-value refund**
 *As an agent, I want to approve risky actions before they run.*
-- A refund of $50–$500 creates a pending approval; it does not run until it is approved.
+- A refund of more than $50 and up to $500 creates a pending agent approval; it does not run until it is approved. A refund of exactly $50 or less runs automatically (autopilot only).
+- A refund of more than $500 and up to $1,000 needs a senior agent or supervisor; more than $1,000 needs a supervisor.
 - Approval shows the amount, rationale, evidence links and policy rule.
 - After approval, the action runs exactly once; the customer is notified; the audit entry includes the approver ID.
 

@@ -1,0 +1,92 @@
+# Architecture Review – Phase 0 Sign-off (P0-05)
+
+| Field | Value |
+|---|---|
+| Document ID | ACSRP-REV-001 |
+| Date | 2026-12-25 |
+| Scope | BRD v1.1, PRD v1.1, HLD v1.1, LLD v1.1, decision sheet ACSRP-DEC-001, and the files already built (`infra/compose`, `.github/workflows/ci.yml`, `apps/api/pyproject.toml`) |
+| Method | Two independent read-only reviews: (A) requirements traceability and decision consistency, (B) internal design consistency. Blockers spot-checked against the text. |
+| Verdict | **Not ready for sign-off.** 6 blockers (all fixed, see Fix log), 17 major, 6 minor findings. |
+
+**Severity:** **Blocker** = would break the implementation, security or an approved rule; fix before sign-off. **Major** = fix before Phase 1 starts. **Minor** = fix when the section is next touched.
+
+**Status:** ⬜ Open · ✅ Fixed · ➖ Dismissed
+
+## Blockers
+
+| ID | Finding | Where | Suggested fix | Status |
+|---|---|---|---|---|
+| AR-01 | Row-level security is enabled only on `tickets`; 11 tenant tables (`agent_runs`, `agent_steps`, `proposed_actions`, `approval_requests`, `action_executions`, `escalations`, `ticket_summaries`, `kb_documents`, `kb_chunks`, `feedback`, `eval_runs`) have no `tenant_id` | LLD §4.2–4.3; HLD §12 promises RLS | Add `tenant_id NOT NULL` to every tenant table; enable RLS on all of them, including `messages`, `memory_*`, `audit_log` | ✅ |
+| AR-02 | The approval node writes approval rows **before** `interrupt()`. LangGraph re-runs the node on resume, so the rows are written again and break `action_id UNIQUE` | LLD §8.4 | Make `create_requests` idempotent (upsert on `action_id`) or move it to a separate node before the interrupt | ✅ |
+| AR-03 | One interrupt waits for several approvals, but each `POST /approvals/{id}/decision` resumes the graph. `ApprovalDecision`, `ActionResult`, `MemoryRecall`, `HandoverPackage` are used but not defined | LLD §8.4, §9 | Resume only when all of a run's approvals are decided (or one approval per interrupt); define the four models | ✅ |
+| AR-04 | Per-ticket run lock expires after 120 s but a run may take 300 s, so a second run can start mid-run | LLD §5 vs §18.1 | Renew the lock with a heartbeat, or set the TTL above the task timeout | ✅ |
+| AR-05 | PRD still has the old refund tiers (`≤$50 Auto; ≤$500 Agent; >$500 Supervisor`), and US-03 says "$50–$500 creates a pending approval" (USD 50 should be automatic) | PRD §4.6.1, §10 US-03 | Use the four RULE-01 tiers; US-03 "> $50 and ≤ $500"; add tests at exactly $50 and in the $500–$1,000 band | ✅ |
+| AR-06 | The senior-agent shortcut lets a senior agent approve **any** `require_supervisor` action up to USD 1,000, including supervisor-only cases (3+ refunds in 30 days, `delete_account`). The check also crashes or passes when `amount_usd` is NULL | LLD §14.1 note, §16.4 | Allow the senior tier only when the supervisor requirement comes from the amount rule and 500 < amount ≤ 1,000; refuse when the amount is missing | ✅ |
+
+## Major
+
+| ID | Finding | Where | Suggested fix | Status |
+|---|---|---|---|---|
+| AR-07 | `route_after_resolution`, `route_after_approval`, `route_after_output_guard` are not defined; `regenerate → resolution` can loop forever; `s["step_count"]` raises KeyError on the first pass | LLD §8.2–8.3 | Define the three functions; add a `regenerate_count` cap; initialise state or use `.get()` | ⬜ |
+| AR-08 | Policy rules read `params.amount_usd`, but `amount_usd` is a column on `proposed_actions`, not a param; `ProposedAction` has no amount/currency | LLD §4.2, §9, §14.1 | Expose `action.amount_usd` in the policy context; add `amount`/`currency` to the schema | ⬜ |
+| AR-09 | `execute()` doesn't require status `approved`, never reclaims an action stuck in `executing`, ignores `edited_params`, and uses undefined `spec`/`e` | LLD §14.3 | Require `approved`; add a reclaim timeout; execute with edited params; fix the code | ⬜ |
+| AR-10 | `policies.id TEXT PRIMARY KEY` can't hold several versions or tenants | LLD §4.2 | `PRIMARY KEY (tenant_id, id, version)` | ⬜ |
+| AR-11 | Action names differ between the PRD catalogue and the MCP tools (`force_logout_all_sessions`/`force_logout_all`, `change_subscription_plan`/`change_plan`, `create_bug_report`/`create_bug`); 6 catalogue actions have no tool | PRD §4.6.1 vs LLD §11.1 | Align names; add the tools or mark the actions out of scope | ⬜ |
+| AR-12 | `identity` MCP server missing from the repo layout, HLD and compose; allow-list prefixes (`internal.`, `memory.`, `kb.`, …) match no server; HLD uses different tool names | LLD §2, §11.1–11.2; HLD §4, §5.2 | Add `mcp-servers/identity`; list in-process tools in a tool registry; use one set of names | ⬜ |
+| AR-13 | RBAC matrix lacks permissions used by endpoints: `approvals:read`, `agent_runs:create`, `memory:read`, `feedback:create`; `service` can't create runs | LLD §7.2 vs §16.3 | Add the rows | ⬜ |
+| AR-14 | Model tier conflict: HLD puts "Supervisor planning" on the frontier model; LLD routes `route` to the mid-tier model | HLD §5.4 vs LLD §10.2 | Pick one (decision needed) | ⬜ |
+| AR-15 | `EscalationDecision.holding_message: str` is generated text; RULE-04 allows only fixed templates | LLD §9 | Replace with `holding_template_id` (one per risk type), rendered in `respond` | ⬜ |
+| AR-16 | The automatic protective logout (RULE-02, Journey C) can't run: hard flags go straight to escalation, and co-pilot mode turns auto-approvals into agent approvals | LLD §8.2, §14.2 | Add an exempt protective-action step on the escalation path | ⬜ |
+| AR-17 | Approved autopilot scope (Q3) and VIP review (RULE-05) have no design: nothing stops autopilot outside the 6 intents or for P1/VIP/risk-flagged tickets | LLD §8, §14 | Autopilot allow-list + entry-gate config; send check in `respond_node` | ⬜ |
+| AR-18 | First-request human transfer (RULE-09, BR-17) has no route or widget endpoint; §28 maps BR-17 wrongly | LLD §7.2, §8.3, §28 | `HUMAN_REQUESTED` hard flag; widget handoff endpoint; fix the matrix row | ⬜ |
+| AR-19 | Data residency (Q5) isn't designed: no per-tenant routing of stores or LLM inference; DR "warm standby in a secondary region" ignores the no-cross-region rule; BRD §16 says EU/US storage while the MVP is US-only | HLD §14, §17; LLD §4.2, §24; BRD §16 | Add a residency section; per-tenant store and inference routing; region-aware DR | ⬜ |
+| AR-20 | "Always mask" (RULE-07) is weaker in two places: PRD says "masked for the LLM unless needed"; LLD masks only emails, phones and cards | PRD FR-CUS-05; LLD §10.3 | "Always masked; needed fields restored after the call"; add names, addresses, account IDs | ⬜ |
+| AR-21 | Roadmap conflicts: Beta exit needs ≥ 30% autonomous resolution but autopilot starts at GA; BR-04 wants 5 languages in Phase 2, roadmaps say Phase 4 / v1.x | BRD §15, BR-04; PRD §9 | Align (decision needed) | ⬜ |
+| AR-22 | Quality targets differ: classification "≥ 92%" (BRD) vs "macro-F1 ≥ 0.90" (LLD); hallucination < 2% (BRD) vs faithfulness ≥ 0.95 (NFR-10) | BRD §4, §9; PRD NFR-10; LLD §21.2 | One metric and number for each, defined the same everywhere (decision needed) | ⬜ |
+| AR-23 | Retention (RULE-10) has no job; erasure (BR-24, NFR-08) covers only memory, not tickets, messages, attachments or vectors; no consent or subject-access design | LLD §13.2, §18 | Retention/anonymisation job; full data-subject erasure and access workflow | ⬜ |
+
+## Minor
+
+| ID | Finding | Where | Suggested fix | Status |
+|---|---|---|---|---|
+| AR-24 | `tickets.status`, `queue`, `priority`, `required_role` have no CHECK constraints although the code uses fixed values | LLD §4.2 | Add CHECKs matching §3.3 and §9 | ⬜ |
+| AR-25 | Naming drift (`resume_agent_run`/`resume_agent`, `approval.pending`/`action.pending`, `system` queue missing from §5 and compose); §25.2 and §25.5 sketches differ from the real compose file and CI | LLD §5, §8.4, §18, §19, §25 | Use one name each; point §25.2/§25.5 at the real files | ⬜ |
+| AR-26 | BR-01, BR-04, BR-14, BR-24, BR-26, BR-29, BR-30 are missing from the traceability matrix | LLD §28 | Add the rows | ⬜ |
+| AR-27 | RULE-03 paging is needed from the MVP, but FR-ESC-06 (PagerDuty for P1) is a GA item; no P1 5-minute acknowledgement timer | PRD FR-ESC-06; LLD §18 | Make FR-ESC-06 P0; add the P1 timer to `sla_monitor` | ⬜ |
+| AR-28 | PRD dependencies still list embeddings/reranker as "API or self-hosted" | PRD §11 | Self-hosted, API fallback (Q6) | ⬜ |
+| AR-29 | BR-22 roles omit Senior agent (needed by RULE-01); Admin has `kb:manage` and could publish AI articles, against RULE-08 | BRD BR-22; LLD §16.3 | Add Senior agent; restrict publishing to Knowledge Manager | ⬜ |
+
+## Dismissed
+
+| Finding | Reason |
+|---|---|
+| Decision sheet refers to "LLD §16.4" instead of §16.3 | The reference is correct: the senior-agent cap check is in §16.4 (FastAPI Enforcement). |
+
+## Decisions needed before fixing
+
+| ID | Question | Recommendation |
+|---|---|---|
+| AR-14 | Which model tier runs the Supervisor? | Classification and routing on the mid-tier model (frequent, simple, latency-sensitive); planning-heavy nodes (troubleshooting, resolution) on the frontier model. Update the HLD §5.4 row to match the LLD. |
+| AR-21 | When can autopilot start, and when do the extra languages arrive? | Autopilot for the approved intents may start in **Beta** once each intent passes its gate, so the Beta exit target stays ≥ 30% autonomous resolution of Tier-1. Move BR-04's 5 extra languages to **Phase 4**, matching both roadmaps. |
+| AR-22 | Which quality metrics are the targets? | Keep both numbers, defined differently: category accuracy ≥ 92% and intent macro-F1 ≥ 0.90; P1 recall ≥ 0.98. Faithfulness ≥ 0.95 is claim-level before guardrails; hallucination rate < 2% is the share of **sent** answers containing an unsupported claim, after guardrails. |
+
+## Fix log
+
+| ID | Fix | Files |
+|---|---|---|
+| AR-01 | `tenant_id NOT NULL` on all 11 tables; RLS with `FORCE` and `WITH CHECK` on all 20 tenant tables, failing closed when `app.tenant_id` is unset; non-owner `app_role`; parent/child tenant trigger; cross-tenant integration test. `eval_runs.tenant_id` is nullable for platform evals | LLD §4.2, §4.3, §27 |
+| AR-02 | `ensure_requests` inserts with `ON CONFLICT (action_id) DO NOTHING` and only publishes events for new rows; deterministic `interrupt_id` | LLD §4.2, §8.4 |
+| AR-03 | One interrupt per plan; `decide()` locks the interrupt's rows and resumes only when none is pending, guarded by an `interrupted → queued` update so it resumes once; expiry follows the same path; worker drops stale jobs. Defined `ActionDecision`, `ApprovalDecision`, `ActionResult`, `MemoryFact`, `MemoryEpisode`, `MemoryRecall`, `HandoverPackage`; `route_after_approval` defined | LLD §8.4, §9, §18.1, §27 |
+| AR-04 | Lock TTL 60 s renewed every 20 s by heartbeat with owner token; compare-and-delete release; run stops if renewal fails | LLD §5, §18.2, §27 |
+| AR-05 | Catalogue row and US-03 use the four RULE-01 tiers plus the 3+ refunds rule; boundary tests listed | PRD §4.6.1, §10; LLD §27 |
+| AR-06 | Policy sets `required_role` (`agent`, `senior_agent`, `supervisor`); only the USD 500–1,000 amount rule allows `senior_agent`; preconditions and overrides can only tighten and force `supervisor`; missing amount is denied; preconditions no longer return early; the API checks the role and re-runs the policy on edited params | LLD §4.2, §9, §14.1, §14.2, §16.3, §16.4 |
+
+Still open and related: AR-08 (rules read `params.amount_usd`, while the new code reads `ctx.amount_usd`; settle the name there) and AR-09 (`execute()` must run with `edited_params` and require `approved`).
+
+## Sign-off
+
+P0-05 can be signed off when every blocker and major finding is ✅ and a short verification pass finds no new blockers.
+
+| Role | Name | Decision | Date |
+|---|---|---|---|
+| Repo owner / Architecture | | | |

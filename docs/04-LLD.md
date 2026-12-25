@@ -5,7 +5,7 @@
 | Field | Value |
 |---|---|
 | Document ID | ACSRP-LLD-001 |
-| Version | 1.1 |
+| Version | 1.2 |
 | Status | Draft for Review |
 | Date | 2026-12-25 |
 | Owner | Engineering Leads (Backend, AI, Frontend, Platform) |
@@ -284,6 +284,7 @@ CREATE TABLE messages (
 -- ===== Agent Runs =====
 CREATE TABLE agent_runs (
   id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  tenant_id     UUID NOT NULL REFERENCES tenants(id),
   ticket_id     UUID NOT NULL REFERENCES tickets(id),
   thread_id     TEXT NOT NULL,               -- LangGraph thread id = ticket id
   trigger       TEXT NOT NULL,               -- new_message, resume, manual
@@ -302,6 +303,7 @@ CREATE TABLE agent_runs (
 
 CREATE TABLE agent_steps (
   id           BIGSERIAL PRIMARY KEY,
+  tenant_id    UUID NOT NULL REFERENCES tenants(id),
   run_id       UUID NOT NULL REFERENCES agent_runs(id) ON DELETE CASCADE,
   seq          INT NOT NULL,
   node         TEXT NOT NULL,                -- supervisor, knowledge, ...
@@ -318,6 +320,7 @@ CREATE TABLE agent_steps (
 -- ===== Actions, Approvals, Executions =====
 CREATE TABLE proposed_actions (
   id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  tenant_id       UUID NOT NULL REFERENCES tenants(id),
   run_id          UUID NOT NULL REFERENCES agent_runs(id),
   ticket_id       UUID NOT NULL REFERENCES tickets(id),
   action_type     TEXT NOT NULL,             -- issue_refund, send_password_reset...
@@ -338,8 +341,11 @@ CREATE TABLE proposed_actions (
 
 CREATE TABLE approval_requests (
   id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  tenant_id       UUID NOT NULL REFERENCES tenants(id),
+  run_id          UUID NOT NULL REFERENCES agent_runs(id),
+  interrupt_id    TEXT NOT NULL,             -- LangGraph interrupt this request belongs to (§8.4)
   action_id       UUID UNIQUE NOT NULL REFERENCES proposed_actions(id),
-  required_role   TEXT NOT NULL,             -- agent | supervisor
+  required_role   TEXT NOT NULL CHECK (required_role IN ('agent','senior_agent','supervisor')),  -- lowest role that may decide (§14.2)
   status          TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','rejected','expired')),
   decided_by      UUID REFERENCES users(id),
   decision_reason TEXT,
@@ -349,9 +355,11 @@ CREATE TABLE approval_requests (
   created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX ix_approvals_pending ON approval_requests (status, expires_at) WHERE status = 'pending';
+CREATE INDEX ix_approvals_interrupt ON approval_requests (run_id, interrupt_id);
 
 CREATE TABLE action_executions (
   id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  tenant_id     UUID NOT NULL REFERENCES tenants(id),
   action_id     UUID NOT NULL REFERENCES proposed_actions(id),
   attempt       INT NOT NULL,
   mcp_server    TEXT NOT NULL,
@@ -366,6 +374,7 @@ CREATE TABLE action_executions (
 -- ===== Escalations & Summaries =====
 CREATE TABLE escalations (
   id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  tenant_id     UUID NOT NULL REFERENCES tenants(id),
   ticket_id     UUID NOT NULL REFERENCES tickets(id),
   reason_codes  TEXT[] NOT NULL,             -- SECURITY, LEGAL, LOW_CONFIDENCE, VIP_NEGATIVE, CUSTOMER_REQUEST...
   risk_score    NUMERIC(4,3) NOT NULL,
@@ -380,6 +389,7 @@ CREATE TABLE escalations (
 
 CREATE TABLE ticket_summaries (
   id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  tenant_id   UUID NOT NULL REFERENCES tenants(id),
   ticket_id   UUID NOT NULL REFERENCES tickets(id),
   kind        TEXT NOT NULL CHECK (kind IN ('handover','closure','rolling')),
   summary     JSONB NOT NULL,                -- TicketSummary schema
@@ -427,6 +437,7 @@ CREATE TABLE kb_sources (
 
 CREATE TABLE kb_documents (
   id           UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  tenant_id    UUID NOT NULL REFERENCES tenants(id),
   source_id    UUID NOT NULL REFERENCES kb_sources(id) ON DELETE CASCADE,
   title        TEXT NOT NULL,
   uri          TEXT,
@@ -440,6 +451,7 @@ CREATE TABLE kb_documents (
 
 CREATE TABLE kb_chunks (
   id           UUID PRIMARY KEY,             -- same as Qdrant point id
+  tenant_id    UUID NOT NULL REFERENCES tenants(id),
   document_id  UUID NOT NULL REFERENCES kb_documents(id) ON DELETE CASCADE,
   parent_id    UUID,                         -- parent section for context expansion
   ordinal      INT NOT NULL,
@@ -451,6 +463,7 @@ CREATE TABLE kb_chunks (
 -- ===== Feedback, Audit, Policies, Evals =====
 CREATE TABLE feedback (
   id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  tenant_id   UUID NOT NULL REFERENCES tenants(id),
   ticket_id   UUID REFERENCES tickets(id),
   message_id  UUID,
   source      TEXT NOT NULL CHECK (source IN ('customer','agent')),
@@ -492,6 +505,7 @@ CREATE TABLE policies (
 
 CREATE TABLE eval_runs (
   id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  tenant_id   UUID REFERENCES tenants(id),   -- NULL = platform eval on the shared gold sets (§21.1)
   dataset     TEXT NOT NULL,
   git_sha     TEXT NOT NULL,
   config      JSONB NOT NULL,                -- models, prompts version, retrieval params
@@ -503,12 +517,43 @@ CREATE TABLE eval_runs (
 
 ### 4.3 Row-Level Security (multi-tenant)
 
+Every table that holds tenant data has `tenant_id NOT NULL` and row-level security. The only tables without it are the global lookups (`tenants`, `roles`, `permissions`, `role_permissions`), `user_roles` (scoped through `users`), and `eval_runs`, whose `tenant_id` may be NULL for platform evals on the shared gold sets.
+
 ```sql
-ALTER TABLE tickets ENABLE ROW LEVEL SECURITY;
-CREATE POLICY tenant_isolation ON tickets
-  USING (tenant_id = current_setting('app.tenant_id')::uuid);
--- The API sets `SET LOCAL app.tenant_id = :tenant` at the start of each transaction.
+-- Applied by migration to every tenant table:
+-- users, api_keys, customers, tickets, messages, agent_runs, agent_steps,
+-- proposed_actions, approval_requests, action_executions, escalations,
+-- ticket_summaries, memory_facts, memory_episodes, kb_sources, kb_documents,
+-- kb_chunks, feedback, audit_log, policies
+DO $$
+DECLARE t text;
+BEGIN
+  FOREACH t IN ARRAY ARRAY['users','api_keys','customers','tickets','messages',
+    'agent_runs','agent_steps','proposed_actions','approval_requests',
+    'action_executions','escalations','ticket_summaries','memory_facts',
+    'memory_episodes','kb_sources','kb_documents','kb_chunks','feedback',
+    'audit_log','policies']
+  LOOP
+    EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
+    EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', t);
+    EXECUTE format($p$CREATE POLICY tenant_isolation ON %I
+      USING (tenant_id = current_setting('app.tenant_id', true)::uuid)
+      WITH CHECK (tenant_id = current_setting('app.tenant_id', true)::uuid)$p$, t);
+  END LOOP;
+END $$;
+
+-- eval_runs: tenant rows are isolated; platform rows (tenant_id IS NULL) are read-only to tenants
+ALTER TABLE eval_runs ENABLE ROW LEVEL SECURITY;
+CREATE POLICY tenant_isolation ON eval_runs
+  USING (tenant_id IS NULL OR tenant_id = current_setting('app.tenant_id', true)::uuid)
+  WITH CHECK (tenant_id = current_setting('app.tenant_id', true)::uuid);
 ```
+
+- The API and workers set `SET LOCAL app.tenant_id = :tenant` at the start of each transaction. If it is not set, `current_setting(..., true)` returns NULL and no rows match, so a missing tenant fails closed.
+- The application connects as `app_role`, which does not own the tables and has no `BYPASSRLS`; `FORCE` keeps the policies on even for the owner. Migrations run as a separate owner role.
+- Child rows copy `tenant_id` from their parent on insert. A trigger rejects a child whose `tenant_id` differs from its parent's (for example a `messages` row whose ticket belongs to another tenant).
+- Platform writes to `eval_runs` (CI, nightly) use the `eval_writer` role, which has `BYPASSRLS` on that table only.
+- An integration test runs every repository query as two tenants and asserts that neither sees the other's rows (§27).
 
 ### 4.4 LangGraph Checkpoints
 
@@ -527,7 +572,7 @@ The `langgraph-checkpoint-postgres` `AsyncPostgresSaver` is used. It creates the
 | `rag:res:{sha256(query+filters)}` | STRING (JSON) | 1 h | Retrieval result cache |
 | `rl:{scope}:{id}:{window}` | ZSET | window | Sliding-window rate limit |
 | `tok:{tenant_id}:{yyyymmdd}` | STRING (int) | 2 d | Daily LLM token budget counter |
-| `lock:ticket:{ticket_id}` | STRING | 120 s | One active agent run per ticket (SET NX PX) |
+| `lock:ticket:{ticket_id}` | STRING (owner token) | 60 s, renewed | One active agent run per ticket. Taken with `SET NX PX 60000`; the worker renews it every 20 s while the run is alive (compare-and-`PEXPIRE` on its token) and releases it with compare-and-`DEL`. A crashed worker loses the lock within 60 s |
 | `idem:http:{key}` | STRING | 24 h | HTTP Idempotency-Key response cache |
 | `ws:ticket:{ticket_id}` | PUB/SUB channel | – | Stream tokens/events to clients |
 | `ws:tenant:{tenant_id}:events` | PUB/SUB channel | – | Dashboard events (new ticket, approval) |
@@ -813,13 +858,30 @@ from langgraph.types import interrupt
 async def approval_interrupt_node(state: SupportState):
     pending = [a for a in state["proposed_actions"]
                if a.policy_decision in ("require_agent", "require_supervisor")]
-    await approval_service.create_requests(state["run_id"], pending)   # DB + WS event
-    decision = interrupt({"type": "approval", "action_ids": [a.id for a in pending]})
-    # Execution resumes here after Command(resume=decision) from the worker
+    # Deterministic: the same run and actions always give the same id, including on re-execution.
+    interrupt_id = sha256(state["run_id"] + "|" + ",".join(sorted(a.id for a in pending)))
+    # LangGraph re-runs this node from the top on resume, so this call must be idempotent:
+    # INSERT ... ON CONFLICT (action_id) DO NOTHING, and the approval.pending WS event is
+    # published only for rows actually inserted. On resume it inserts nothing.
+    await approval_service.ensure_requests(state["run_id"], interrupt_id, pending)
+    decision = interrupt({"type": "approval", "interrupt_id": interrupt_id,
+                          "action_ids": [a.id for a in pending]})
+    # Reached only on resume, with every request in this interrupt decided or expired.
     return {"approval_decision": ApprovalDecision.model_validate(decision)}
+
+def route_after_approval(s: SupportState) -> str:
+    return "execute" if s["approval_decision"].approved_ids() else "replan"
 ```
 
-Resume path: `POST /approvals/{id}/decision` → `ApprovalService.decide()` → enqueue `resume_agent_run(ticket_id, decision)` → the worker calls `graph.ainvoke(Command(resume=decision), config={"configurable": {"thread_id": ticket_id}})`.
+One interrupt covers all the approvals a plan needs. The graph resumes once, after the last of them is settled:
+
+1. `POST /approvals/{id}/decision` → `ApprovalService.decide()` runs in one transaction. It locks every `approval_requests` row with the same `(run_id, interrupt_id)` (`SELECT ... FOR UPDATE`), records this decision, and checks whether any row is still `pending`.
+2. If some are still pending, it returns `200` with `{"status": "recorded", "pending": n}`. The graph stays interrupted.
+3. If none are pending, it flips the run with `UPDATE agent_runs SET status = 'queued' WHERE id = :run_id AND status = 'interrupted'`. Only the transaction whose update hits a row builds the `ApprovalDecision` (one `ActionDecision` per request, with any `edited_params`) and enqueues `resume_agent(ticket_id, interrupt_id, decision)`. Two approvers finishing at the same moment therefore cause one resume.
+4. `expire_approvals()` (§18.1) marks overdue requests `expired` and applies steps 1–3 the same way, so an interrupt with an expired approval still resumes.
+5. The worker takes the ticket lock and checks that the checkpoint's pending interrupt carries the same `interrupt_id`; a stale or duplicate job is dropped. It then calls `graph.ainvoke(Command(resume=decision.model_dump()), config={"configurable": {"thread_id": ticket_id}})`.
+
+Only approved actions are executed, with the approver's `edited_params` applied. Rejected and expired actions are recorded in `action_results` as `skipped`. If no action was approved, the run goes back to the supervisor to replan.
 
 ### 8.5 Supervisor Node (pattern)
 
@@ -916,6 +978,7 @@ class ProposedAction(BaseModel):
     evidence_refs: list[str]
     risk_level: Literal["low","medium","high","critical"] = "low"
     policy_decision: Literal["auto_approve","require_agent","require_supervisor","deny"] | None = None
+    required_role: Literal["agent","senior_agent","supervisor"] | None = None   # set by policy (§14.2)
 
 class ResolutionPlan(BaseModel):
     summary: str
@@ -938,6 +1001,44 @@ class EscalationDecision(BaseModel):
     priority: Severity
     holding_message: str
 
+class ActionDecision(BaseModel):
+    action_id: str
+    outcome: Literal["approved","rejected","expired"]
+    decided_by: str | None = None                 # user id; None when expired
+    edited_params: dict | None = None             # re-checked by policy before saving (§16.4)
+    reason: str | None = None
+
+class ApprovalDecision(BaseModel):                # resume payload of one approval interrupt (§8.4)
+    interrupt_id: str
+    decisions: list[ActionDecision]
+
+    def approved_ids(self) -> list[str]:
+        return [d.action_id for d in self.decisions if d.outcome == "approved"]
+
+class ActionResult(BaseModel):
+    action_id: str
+    action_type: str
+    status: Literal["succeeded","failed","skipped"]   # skipped = rejected, expired or denied
+    output: dict = {}                             # tool response, PII-masked
+    error: str | None = None
+    execution_id: str | None = None               # action_executions.id
+
+class MemoryFact(BaseModel):
+    key: str
+    value: str
+    confidence: float = Field(ge=0, le=1)
+    source_ticket: str | None = None
+
+class MemoryEpisode(BaseModel):
+    ticket_id: str | None
+    summary: str
+    outcome: str | None = None
+    score: float                                  # retrieval similarity
+
+class MemoryRecall(BaseModel):                    # §13.1
+    facts: list[MemoryFact] = []
+    episodes: list[MemoryEpisode] = []
+
 class TicketSummary(BaseModel):
     problem: str
     root_cause: str | None
@@ -946,6 +1047,20 @@ class TicketSummary(BaseModel):
     customer_sentiment: str
     next_steps: list[str]
     tags: list[str]
+
+class HandoverPackage(BaseModel):                 # stored in escalations.handover
+    ticket_id: str
+    reason_codes: list[str]
+    risk_score: float
+    summary: TicketSummary
+    classification: Classification | None
+    customer: CustomerContext | None
+    diagnosis: Diagnosis | None
+    citations: list[Citation] = []
+    proposed_actions: list[ProposedAction] = []
+    action_results: list[ActionResult] = []
+    attempted_steps: list[str] = []               # what the AI already tried
+    suggested_next_steps: list[str] = []
 ```
 
 Validation strategy: the models enforce the schema through native structured outputs (JSON Schema derived from the Pydantic models). If validation fails or the response stops with a schema failure, the gateway retries once, then marks the node failed, which routes the ticket to escalation.
@@ -1157,6 +1272,10 @@ rules:                      # first match wins
   - when: "params.amount_usd <= 500"
     decision: require_agent
     risk: medium
+  - when: "params.amount_usd <= 1000"
+    decision: require_supervisor
+    approver: senior_agent    # RULE-01: senior agent or supervisor
+    risk: high
   - when: "true"
     decision: require_supervisor
     risk: high
@@ -1167,32 +1286,52 @@ approval_ttl_minutes: 240
 ```
 
 - `params.amount_usd` is the amount converted to USD at the daily exchange rate (decision Q2); the rate and its date are stored with the proposed action. A policy may add `region_overrides` with its own `rules` for a region.
-- A `require_supervisor` approval can also be decided by a `senior_agent` when `amount_usd ≤ 1,000` (RULE-01); enforced in §16.4.
+- `approver` sets the lowest role that may decide. Without it, `require_agent` means `agent` and `require_supervisor` means `supervisor`. The policy loader accepts `approver: senior_agent` only on a `require_supervisor` rule; anything else fails validation.
+- Only the amount rule above lowers the approver to `senior_agent`. A precondition or override that requires a supervisor (for example 3+ refunds in 30 days, or a `delete_account` policy) always means a supervisor, whatever the amount (§14.2).
+- A money action whose `amount_usd` is missing is denied (`AMOUNT_USD_MISSING`); it is never treated as zero.
 
 Expressions are evaluated with a sandboxed evaluator (`simpleeval` with a whitelist of functions and names). There is no `eval`.
 
 ### 14.2 Evaluation Algorithm
 
 ```python
+DEFAULT_APPROVER = {"require_agent": "agent", "require_supervisor": "supervisor"}
+
 def evaluate(action: ProposedAction, ctx: PolicyContext) -> PolicyResult:
     spec = catalogue.get(action.action_type)
     if spec is None:
         return PolicyResult("deny", "critical", "UNKNOWN_ACTION")
     validate_params(spec.params_schema, action.params)        # JSON Schema, strict
-    policy = policies.active_for(action.action_type, ctx.tenant_id)
-    for pre in policy.preconditions:
-        if not safe_eval(pre.expr, ctx, action):
-            return PolicyResult(pre.on_fail or "deny", "high", f"PRE:{pre.expr}")
-    decision, risk = first_match(policy.rules, ctx, action)
-    decision = apply_overrides(decision, policy.overrides, ctx)
-    if ctx.ticket.mode == "copilot" and decision == "auto_approve":
-        decision = "require_agent"                             # copilot never auto-runs
+    if spec.monetary and ctx.amount_usd is None:
+        return PolicyResult("deny", "high", "AMOUNT_USD_MISSING")
     if spec.requires_identity_verification and not ctx.customer.identity_verified:
         return PolicyResult("deny", "high", "IDENTITY_NOT_VERIFIED")
-    return PolicyResult(decision, risk, policy.id)
+    policy = policies.active_for(action.action_type, ctx.tenant_id)
+
+    rule = first_match(policy.rules, ctx, action)
+    decision, risk, reason = rule.decision, rule.risk, policy.id
+    approver = rule.approver or DEFAULT_APPROVER.get(decision)
+
+    # Preconditions and overrides can only make the outcome stricter.
+    raises = [(pre.on_fail or "deny", f"PRE:{pre.expr}")
+              for pre in policy.preconditions if not safe_eval(pre.expr, ctx, action)]
+    raises += [(o.min_decision, f"OVR:{o.when}")
+               for o in policy.overrides if safe_eval(o.when, ctx, action)]
+    for d, why in raises:
+        if d == "deny":
+            return PolicyResult("deny", "high", why)
+        if rank(d) > rank(decision):
+            decision, approver, reason = d, DEFAULT_APPROVER[d], why
+        elif d == decision:
+            approver = DEFAULT_APPROVER[d]                     # a supervisor-only reason wins
+    if ctx.ticket.mode == "copilot" and decision == "auto_approve":
+        decision, approver = "require_agent", "agent"          # copilot never auto-runs
+    return PolicyResult(decision, risk, reason, required_role=approver)
 ```
 
-Decision ordering: `auto_approve < require_agent < require_supervisor < deny`.
+- Decision ordering: `auto_approve < require_agent < require_supervisor < deny`. Role ordering: `agent < senior_agent < supervisor`.
+- Every check runs. A failed precondition no longer returns early, so it cannot skip the identity check or the copilot rule.
+- `PolicyResult.required_role` is copied to `ProposedAction.required_role` and to `approval_requests.required_role`.
 
 ### 14.3 Execution
 
@@ -1279,7 +1418,7 @@ sequenceDiagram
 | agent_runs:read | ✔ | ✔ | ✔ | – | ✔ | ✔ | – |
 | agent_runs:cancel | – | ✔ | ✔ | – | ✔ | – | – |
 | approvals:decide:medium | ✔ | ✔ | ✔ | – | – | – | – |
-| approvals:decide:high | – | ✔ (≤$1k) | ✔ | – | – | – | – |
+| approvals:decide:high | – | ✔ (`senior_agent` requests only, ≤ USD 1,000) | ✔ | – | – | – | – |
 | escalations:read/update | ✔ | ✔ | ✔ | – | ✔ | read | – |
 | customers:read | ✔ | ✔ | ✔ | – | ✔ | ✔ | ✔ |
 | memory:write | – | ✔ | ✔ | – | ✔ | – | – |
@@ -1307,12 +1446,28 @@ async def decide(approval_id: UUID, body: DecisionIn,
                  p: Principal = Depends(get_principal),
                  svc: ApprovalService = Depends()):
     approval = await svc.get(approval_id, tenant_id=p.tenant_id)
-    level = "high" if approval.required_role == "supervisor" else "medium"
-    ensure(p, f"approvals:decide:{level}")
-    if level == "high" and "supervisor" not in p.roles and approval.action.amount_usd > 1000:
-        raise Forbidden("Senior agents can approve up to USD 1,000 (RULE-01)")
+    ensure_can_decide(p, approval.required_role, approval.action.amount_usd)
+    if body.edited_params:
+        # Re-run the policy on the edited params; an edit cannot need a higher approver than p.
+        result = await policy_engine.evaluate(approval.action.with_params(body.edited_params))
+        if result.decision == "deny":
+            raise Conflict(f"Edited action is denied by policy ({result.reason})")
+        ensure_can_decide(p, result.required_role, result.amount_usd)
     return await svc.decide(approval, body, decided_by=p.user_id)
+
+ROLE_RANK = {"agent": 0, "senior_agent": 1, "supervisor": 2}
+
+def ensure_can_decide(p: Principal, required_role: str, amount_usd: Decimal | None) -> None:
+    ensure(p, "approvals:decide:medium" if required_role == "agent" else "approvals:decide:high")
+    if max(ROLE_RANK.get(r, -1) for r in p.roles) < ROLE_RANK[required_role]:
+        raise Forbidden(f"This approval needs the {required_role} role")
+    if required_role == "senior_agent" and "supervisor" not in p.roles \
+            and (amount_usd is None or amount_usd > 1000):
+        raise Forbidden("Senior agents can approve up to USD 1,000 (RULE-01)")   # defence in depth
 ```
+
+- The policy engine decides who may approve (§14.2); the API only checks the principal against `required_role`. A `supervisor` approval (3+ refunds, `delete_account`, amounts over USD 1,000) cannot be decided by a senior agent.
+- An edit that raises the amount (or otherwise changes the policy outcome) is checked again, so a senior agent cannot approve USD 600 and edit it to USD 5,000.
 
 ---
 
@@ -1358,7 +1513,7 @@ Responses include `X-RateLimit-Limit`, `X-RateLimit-Remaining` and `Retry-After`
 | Queue | Task | Trigger | Concurrency | Timeout |
 |---|---|---|---|---|
 | `agent` | `run_agent(ticket_id, trigger)` | new message, manual | 8/pod | 300 s |
-| `agent` | `resume_agent(ticket_id, decision)` | approval decision | 8/pod | 300 s |
+| `agent` | `resume_agent(ticket_id, interrupt_id, decision)` | last approval in an interrupt decided or expired (§8.4) | 8/pod | 300 s |
 | `ingest` | `sync_source(source_id)` | schedule / manual | 2/pod | 1 h |
 | `ingest` | `ingest_document(doc_id)` | upload | 4/pod | 10 min |
 | `learn` | `write_memory(run_id)` | run end | 8/pod | 60 s |
@@ -1374,6 +1529,7 @@ Responses include `X-RateLimit-Limit`, `X-RateLimit-Remaining` and `Retry-After`
 ### 18.2 Reliability
 
 - At-least-once delivery with `acks_late`. Tasks are idempotent: the `lock:ticket:{id}` lock plus DB status checks prevent duplicate runs.
+- The lock is held by heartbeat, not by a fixed TTL, so it lasts as long as the run (up to the 300 s task timeout). If a renewal fails (the token no longer matches), the worker stops the run at the next node boundary without writing further state; the checkpoint lets the next holder continue. The task timeout cancels the heartbeat, so a run can never hold the lock past 300 s + 60 s.
 - Retries: exponential backoff (max 5) for retryable errors. After that the task goes to the dead-letter queue (`queue:dlq`), an alert fires and the ticket falls back to the human queue.
 - If a new customer message arrives while a run is active, it is appended to state and the current run picks it up at the next supervisor step. The run is not restarted.
 
@@ -1692,10 +1848,10 @@ jobs:
 
 | Level | Scope | Tools | Target |
 |---|---|---|---|
-| Unit | Services, policy engine, chunker, RRF, guardrails, routing functions | pytest, hypothesis | ≥ 80% coverage on core |
+| Unit | Services, policy engine, chunker, RRF, guardrails, routing functions | pytest, hypothesis | ≥ 80% coverage on core. Policy boundaries: USD 50.00 (auto), 50.01 and 500.00 (agent), 500.01 and 1,000.00 (senior agent), 1,000.01 (supervisor), missing `amount_usd` (deny), 3+ refunds at USD 20 (supervisor), senior-agent edit above USD 1,000 (refused) |
 | Contract | MCP tool schemas, API OpenAPI | schemathesis, pact | All endpoints/tools |
-| Graph tests | LangGraph with mocked LLM (scripted structured outputs) and fake MCP | pytest-asyncio | Every route path, including interrupt/resume |
-| Integration | API + Postgres + Redis + Qdrant (testcontainers) | pytest -m integration | Critical flows |
+| Graph tests | LangGraph with mocked LLM (scripted structured outputs) and fake MCP | pytest-asyncio | Every route path, including interrupt/resume; resume re-runs the approval node without new rows; a 2-approval interrupt resumes once, after the second decision |
+| Integration | API + Postgres + Redis + Qdrant (testcontainers) | pytest -m integration | Critical flows; cross-tenant RLS check on every tenant table; ticket lock held through a run longer than 60 s |
 | E2E | Dashboard + widget flows | Playwright | Journeys A–E |
 | AI evals | Quality gates (§21) | Eval harness | Per PR touching prompts/RAG/models |
 | Security | SAST, DAST, dependency scan, red-team prompts, pen test | Semgrep, ZAP, Trivy, garak-style suites | Before GA |

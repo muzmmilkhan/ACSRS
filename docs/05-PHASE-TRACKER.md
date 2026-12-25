@@ -57,7 +57,7 @@
 | P0-02 | Sign off business rules, approval thresholds and escalation rules | BRD §8, RULE-01..10 | PM | W1 | – | ✅ |
 | P0-03 | Data audit: documentation sources and 12 months of historical tickets | BRD §10 | AI | W1 | – | ⬜ |
 | P0-04 | Choose the primary production cloud; create cloud accounts and quotas | HLD §15, BRD §12 | PLAT | W1 | P0-01 | ✅ |
-| P0-05 | Architecture sign-off of BRD/PRD/HLD/LLD | BRD §1.2 | PM | W2 | P0-01, P0-02 | ⬜ |
+| P0-05 | Architecture sign-off of BRD/PRD/HLD/LLD | BRD §1.2 | PM | W2 | P0-01, P0-02 | 🟨 |
 | P0-06 | `git init`, monorepo scaffold, branch protection, CODEOWNERS | LLD §2 | PLAT | W1 | – | ✅ |
 | P0-07 | CI skeleton: ruff, mypy, pytest, eslint, tsc, vitest | LLD §25.5 | PLAT | W2 | P0-06 | ✅ |
 | P0-08 | Docker Compose local stack (Postgres, Redis, Qdrant, OTel, Langfuse) | LLD §25.2 | PLAT | W2 | P0-06 | ✅ |
