@@ -1576,14 +1576,14 @@ Secrets come from the cloud secret manager through External Secrets Operator. No
 ### 25.1 Dockerfile (API, multi-stage)
 
 ```dockerfile
-FROM python:3.12-slim AS build
+FROM python:3.13-slim AS build
 WORKDIR /app
 RUN pip install --no-cache-dir uv
 COPY apps/api/pyproject.toml apps/api/uv.lock ./
 RUN uv sync --frozen --no-dev --no-install-project
 COPY apps/api/app ./app
 
-FROM python:3.12-slim
+FROM python:3.13-slim
 RUN useradd -u 10001 -m appuser
 WORKDIR /app
 COPY --from=build /app /app
@@ -1613,6 +1613,8 @@ services:
   langfuse: { image: langfuse/langfuse:latest, depends_on: [postgres] }
 volumes: { pgdata: {}, qdrant: {} }
 ```
+
+> **Implemented in `infra/compose/` (P0-08).** The infrastructure services are there today; app services are added as they are built. Langfuse v3 also needs ClickHouse, MinIO (S3) and its own Redis, so those run under the optional `observability` profile. All ports bind to `127.0.0.1`. See `infra/compose/README.md`.
 
 ### 25.3 Kubernetes (Helm) Workloads
 

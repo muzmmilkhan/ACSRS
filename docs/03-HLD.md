@@ -542,7 +542,7 @@ GitHub Actions (or the cloud-native equivalent) runs: lint → type check → un
 | Layer | Choice |
 |---|---|
 | Frontend | Next.js 15, React, TypeScript, Tailwind CSS, shadcn/ui, TanStack Query, Zustand, NextAuth/Auth.js (OIDC) |
-| Backend | Python 3.12, FastAPI, Pydantic v2, SQLAlchemy 2 (async), Alembic, Uvicorn/Gunicorn |
+| Backend | Python 3.13, FastAPI, Pydantic v2, SQLAlchemy 2 (async), Alembic, Uvicorn/Gunicorn |
 | Agents | LangGraph, LangChain core, MCP Python SDK |
 | Workers | Celery or ARQ (Redis broker), Celery Beat / APScheduler |
 | Data | PostgreSQL 16, Redis 7, Qdrant 1.x, S3-compatible storage |

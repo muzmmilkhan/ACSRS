@@ -1,0 +1,40 @@
+# CODEOWNERS – reviewers requested automatically on pull requests.
+# Last matching pattern wins. Owner roles follow docs/05-PHASE-TRACKER.md (BE, AI, FE, PLAT, PM, SEC).
+#
+# Currently a single maintainer owns everything. When the team grows, replace the
+# placeholders in the per-area lines below with real users or teams and uncomment them.
+
+# Default owner for everything
+*                         @muzmmilkhan
+
+# Design docs and tracker (PM + architecture)
+# /docs/                  <pm-owner> <architect-owner>
+
+# Claude Code configuration
+# /CLAUDE.md              <platform-owner>
+# /.claude/               <platform-owner>
+
+# Backend (FastAPI)
+# /apps/api/              <backend-team>
+
+# AI / agents, RAG, LLM gateway, guardrails, evals
+# /apps/api/app/agents/   <ai-team>
+# /apps/api/app/llm/      <ai-team>
+# /apps/api/app/rag/      <ai-team>
+# /apps/api/app/memory/   <ai-team>
+# /apps/api/app/evals/    <ai-team>
+# /evals/                 <ai-team>
+
+# Safety-critical: policy engine and guardrails need security review too
+# /apps/api/app/policy/      <backend-team> <security-owner>
+# /apps/api/app/guardrails/  <ai-team> <security-owner>
+
+# Frontend (Next.js dashboard + widget)
+# /apps/web/              <frontend-team>
+
+# MCP tool servers
+# /mcp-servers/           <backend-team>
+
+# Infrastructure and CI/CD
+# /infra/                 <platform-team>
+# /.github/               <platform-team>
