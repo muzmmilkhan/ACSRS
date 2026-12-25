@@ -5,7 +5,7 @@
 | Field | Value |
 |---|---|
 | Document ID | ACSRP-BRD-001 |
-| Version | 1.0 |
+| Version | 1.1 |
 | Status | Draft for Review |
 | Date | 2026-12-25 |
 | Owner | Product Management |
@@ -21,6 +21,7 @@
 |---|---|---|---|
 | 0.1 | 2026-12-20 | Product Team | Initial draft |
 | 1.0 | 2026-12-25 | Product Team | Baseline for stakeholder review |
+| 1.1 | 2026-12-25 | Product Team | Applied Phase 0 decisions (ACSRP-DEC-001): RULE-01, -02, -03, -04, -05, -07, -09 updated |
 
 ### 1.2 Approvals
 
@@ -214,15 +215,15 @@ Priority: **M** = Must, **S** = Should, **C** = Could (MoSCoW).
 
 | ID | Rule |
 |---|---|
-| RULE-01 | Refunds or credits ≤ USD 50 may run automatically. USD 50–500 needs Agent approval. Above USD 500 needs Supervisor approval. |
-| RULE-02 | Any account deletion, ownership transfer or security-related change always needs human approval. |
-| RULE-03 | P1 (critical) issues must be acknowledged within 5 minutes and escalated to on-call if AI confidence is < 0.85. |
-| RULE-04 | Messages that mention legal action, regulators, a data breach, self-harm or threats are escalated immediately and the AI does not respond autonomously. |
-| RULE-05 | VIP/Enterprise customers' tickets are flagged; the AI may draft responses, but sending them needs agent review (configurable). |
+| RULE-01 | Refunds or credits, in USD equivalent at the daily exchange rate (per-region overrides allowed): ≤ USD 50 run automatically; > 50 and ≤ 500 need Agent approval; > 500 and ≤ 1,000 need Senior agent or Supervisor approval; > 1,000 need Supervisor approval. |
+| RULE-02 | Any account deletion, ownership transfer or security-related change always needs human approval. Exception: the protective action of signing out all sessions may run automatically when an account compromise is suspected. |
+| RULE-03 | P1 (critical) issues must be acknowledged within 5 minutes, and every escalated P1 pages on-call. Below 0.85 AI confidence the AI stops working the case; at or above it, the AI may keep working alongside the human. |
+| RULE-04 | Messages that mention legal action, regulators, a data breach, self-harm or threats are escalated immediately and the AI does not respond autonomously; it may only send the fixed, Legal-approved holding template for that risk type. |
+| RULE-05 | VIP/Enterprise customers' tickets are flagged; the AI may draft responses, but sending them needs agent review (configurable per tenant). |
 | RULE-06 | The AI must not invent policies, prices or commitments that are not in approved sources. |
-| RULE-07 | Customer PII must be masked in logs and in any data sent to external model providers unless the processing is covered by a DPA. |
+| RULE-07 | Customer PII must always be masked in logs and in any data sent to model providers, and every model provider must be covered by a DPA. |
 | RULE-08 | Auto-generated knowledge articles must be approved by a Knowledge Manager before they are published to the customer-facing KB. |
-| RULE-09 | If a customer asks for a human twice, the conversation is transferred. |
+| RULE-09 | A customer is transferred to a human on the first explicit request (button or message). The AI may ask once whether it can help only when the request is ambiguous. |
 | RULE-10 | Conversation data is retained for 24 months (configurable per region), then anonymised. |
 
 ---

@@ -23,7 +23,8 @@ The docs are long. Grep for `^## ` headings and requirement IDs (`BR-`, `FR-`, `
 - LLMs never call write tools. Actions go through the policy engine (LLD §14) and approval gates.
 - Hybrid retrieval (dense + sparse, RRF) + cross-encoder rerank; agentic retrieve-again loop, at most 3 iterations.
 - Model IDs live in config (`llm.yaml`, LLD §10.2), never in code.
-- One codebase, deployed on AWS, Azure and GCP through Terraform modules with a shared interface.
+- One codebase, deployed on AWS, Azure and GCP through Terraform modules with a shared interface. AWS is the primary production cloud (Q4).
+- Phase 0 decisions (open questions, business rules): `docs/06-PHASE0-DECISIONS.md`.
 
 ## Commands
 

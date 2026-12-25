@@ -5,7 +5,7 @@
 | Field | Value |
 |---|---|
 | Document ID | ACSRP-PRD-001 |
-| Version | 1.0 |
+| Version | 1.1 |
 | Status | Draft for Review |
 | Date | 2026-12-25 |
 | Owner | Product Manager, AI Support |
@@ -194,7 +194,7 @@ Priority: **P0** = MVP must-have, **P1** = GA, **P2** = later.
 | FR-RES-03 | Evaluate every action against the policy engine → `auto_approve`, `require_agent`, `require_supervisor` or `deny`. | P0 |
 | FR-RES-04 | Run approved actions idempotently (idempotency key per action) with retries and compensation where possible. | P1 |
 | FR-RES-05 | Draft the customer response in brand tone, grounded in evidence, with no unsupported promises. | P0 |
-| FR-RES-06 | Support "co-pilot mode" (drafts only, agent sends) and "autopilot mode" (AI sends) per channel/category. | P0 |
+| FR-RES-06 | Support "co-pilot mode" (drafts only, agent sends) and "autopilot mode" (AI sends) per channel/category. Autopilot is limited to the intents approved in §12 Q3. | P0 |
 | FR-RES-07 | Confirm the outcome with the customer and close the ticket after confirmation or a timeout (e.g., 48 h). | P1 |
 
 #### 4.6.1 Action Catalogue (initial)
@@ -223,7 +223,7 @@ Priority: **P0** = MVP must-have, **P1** = GA, **P2** = later.
 | FR-ESC-02 | Escalate on model judgement: the Escalation Agent scores risk 0–1 with a rationale. | P0 |
 | FR-ESC-03 | Route to queues (Billing, Technical L2, Security, Legal, VIP) using skills-based routing. | P0 |
 | FR-ESC-04 | Attach a handover package: summary, timeline, customer context, diagnosis, actions tried, suggested next step. | P0 |
-| FR-ESC-05 | Send the customer a holding message with expectation setting (ETA by SLA). | P0 |
+| FR-ESC-05 | Send the customer a holding message with expectation setting (ETA by SLA). For RULE-04 risk types, send only the fixed, Legal-approved template for that type; no generated text. | P0 |
 | FR-ESC-06 | Notify through Slack/Teams/email/PagerDuty for P1. | P1 |
 | FR-ESC-07 | Track escalation SLA; re-escalate when breached. | P1 |
 
@@ -389,7 +389,7 @@ Priority: **P0** = MVP must-have, **P1** = GA, **P2** = later.
 - On escalation and closure, a summary of ≤ 150 words with problem/cause/resolution/next steps is stored and shown.
 
 **US-07 – Talk to a human**
-- Clicking "Talk to a human" or saying it twice transfers the conversation to the human queue with the full context.
+- Clicking "Talk to a human" or asking for a human once in a message transfers the conversation to the human queue with the full context (RULE-09).
 
 ---
 
@@ -410,13 +410,15 @@ Priority: **P0** = MVP must-have, **P1** = GA, **P2** = later.
 
 ---
 
-## 12. Open Questions
+## 12. Open Questions (answered)
 
-| # | Question | Owner |
-|---|---|---|
-| Q1 | Which CRM/billing systems are in scope for the first integration? | Support Ops |
-| Q2 | Are approval thresholds per region/currency? | Finance |
-| Q3 | Which categories are allowed in autopilot at GA? | Head of Support |
-| Q4 | Which cloud is primary for production vs reference? | Engineering |
-| Q5 | Data residency requirements per customer segment? | Legal |
-| Q6 | Self-hosted embeddings/reranker vs API? | AI Team |
+Decisions approved on 2026-12-25; details and rationale in `docs/06-PHASE0-DECISIONS.md` (ACSRP-DEC-001).
+
+| # | Question | Owner | Decision |
+|---|---|---|---|
+| Q1 | Which CRM/billing systems are in scope for the first integration? | Support Ops | MVP uses mock adapters modelled on Stripe (billing) and HubSpot (CRM); real APIs in Phase 2. Order system: in-house, mocked until named |
+| Q2 | Are approval thresholds per region/currency? | Finance | Thresholds in USD; amounts converted at a daily rate (rate stored for audit); per-region overrides in policy config |
+| Q3 | Which categories are allowed in autopilot at GA? | Head of Support | Only `feature_question`, `setup_help`, `order_status`, `invoice_request`, `password_reset` and `duplicate_charge` ≤ USD 50. Each needs ≥ 95% eval accuracy and 2 weeks in co-pilot with ≥ 90% of drafts sent unchanged or with minor edits. Never security, legal, P1, VIP/Enterprise or risk-flagged tickets |
+| Q4 | Which cloud is primary for production vs reference? | Engineering | AWS primary; Azure and GCP reference deployments (Phase 3) |
+| Q5 | Data residency requirements per customer segment? | Legal | Single US region for MVP and Beta (synthetic or non-EU data only); EU region for data and LLM inference before onboarding EU/UK customers; residency set per tenant in config |
+| Q6 | Self-hosted embeddings/reranker vs API? | AI Team | Self-host BGE-M3 and the BGE reranker (CPU for MVP, GPU from Beta if needed); API provider as fallback |

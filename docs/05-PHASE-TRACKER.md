@@ -28,12 +28,12 @@
 
 | Phase | Name | Weeks | Tasks | Done | Progress | Status |
 |---|---|---|---|---|---|---|
-| 0 | Discovery & Foundations | W1–W2 | 11 | 5 | 45% | 🟨 |
+| 0 | Discovery & Foundations | W1–W2 | 11 | 8 | 73% | 🟨 |
 | 1 | MVP – Co-pilot | W3–W12 | 43 | 0 | 0% | ⬜ |
 | 2 | Autonomous Tier-1 | W13–W20 | 21 | 0 | 0% | ⬜ |
 | 3 | GA & Multi-Cloud | W21–W24 | 16 | 0 | 0% | ⬜ |
 | 4 | Optimise | W25+ | 7 | 0 | 0% | ⬜ |
-| **Total** | | | **98** | **5** | **5%** | |
+| **Total** | | | **98** | **8** | **8%** | |
 
 ### Milestones
 
@@ -53,10 +53,10 @@
 
 | ID | Task | Refs | Owner | Wk | Depends | Status |
 |---|---|---|---|---|---|---|
-| P0-01 | Resolve open questions Q1–Q6 (CRM/billing systems, currency thresholds, autopilot categories, primary cloud, residency, self-hosted models) | PRD §12 | PM | W1 | – | 🟨 |
-| P0-02 | Sign off business rules, approval thresholds and escalation rules | BRD §8, RULE-01..10 | PM | W1 | – | 🟨 |
+| P0-01 | Resolve open questions Q1–Q6 (CRM/billing systems, currency thresholds, autopilot categories, primary cloud, residency, self-hosted models) | PRD §12 | PM | W1 | – | ✅ |
+| P0-02 | Sign off business rules, approval thresholds and escalation rules | BRD §8, RULE-01..10 | PM | W1 | – | ✅ |
 | P0-03 | Data audit: documentation sources and 12 months of historical tickets | BRD §10 | AI | W1 | – | ⬜ |
-| P0-04 | Choose the primary production cloud; create cloud accounts and quotas | HLD §15, BRD §12 | PLAT | W1 | P0-01 | ⬜ |
+| P0-04 | Choose the primary production cloud; create cloud accounts and quotas | HLD §15, BRD §12 | PLAT | W1 | P0-01 | ✅ |
 | P0-05 | Architecture sign-off of BRD/PRD/HLD/LLD | BRD §1.2 | PM | W2 | P0-01, P0-02 | ⬜ |
 | P0-06 | `git init`, monorepo scaffold, branch protection, CODEOWNERS | LLD §2 | PLAT | W1 | – | ✅ |
 | P0-07 | CI skeleton: ruff, mypy, pytest, eslint, tsc, vitest | LLD §25.5 | PLAT | W2 | P0-06 | ✅ |
@@ -247,3 +247,4 @@ flowchart LR
 | 2026-12-25 | `main` protected: PR + both CI checks required, 0 approving reviews (single maintainer), no force push or deletion; `@muzmmilkhan` owns all paths in CODEOWNERS | P0-06 | Repo owner |
 | 2026-12-25 | Local stack in `infra/compose`: localhost-only ports, Postgres on host port 5433 in local `.env` (5432 taken); Langfuse v3 under `observability` profile; MinIO via `cgr.dev/chainguard/minio` pinned by digest (`minio/minio` no longer on Docker Hub) | P0-08 | Repo owner |
 | 2026-12-25 | Eval datasets v0 are synthetic (fictional company Nimbus, 10-doc KB incl. 1 internal doc) because the data audit (P0-03) isn't done; replace or extend with real/anonymised data in v1. Validator runs in CI | P0-10 | Repo owner |
+| 2026-12-25 | All Phase 0 decision-sheet recommendations approved (Q1–Q6, RULE-01–10): mocks modelled on Stripe/HubSpot; USD thresholds with daily FX and region overrides; 6 autopilot intents behind an eval gate; AWS primary; US-only until EU customers; self-hosted embeddings/reranker; RULE-01/-04/-07/-09 conflicts resolved. See docs/06-PHASE0-DECISIONS.md | P0-01, P0-02, P0-04 | Repo owner |

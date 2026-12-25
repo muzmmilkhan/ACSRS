@@ -5,7 +5,7 @@
 | Field | Value |
 |---|---|
 | Document ID | ACSRP-LLD-001 |
-| Version | 1.0 |
+| Version | 1.1 |
 | Status | Draft for Review |
 | Date | 2026-12-25 |
 | Owner | Engineering Leads (Backend, AI, Frontend, Platform) |
@@ -322,6 +322,9 @@ CREATE TABLE proposed_actions (
   ticket_id       UUID NOT NULL REFERENCES tickets(id),
   action_type     TEXT NOT NULL,             -- issue_refund, send_password_reset...
   params          JSONB NOT NULL,
+  amount_usd      NUMERIC(12,2),              -- money actions: amount converted to USD (decision Q2)
+  fx_rate         NUMERIC(14,6),              -- rate used for the conversion
+  fx_rate_date    DATE,
   rationale       TEXT NOT NULL,
   evidence        JSONB NOT NULL DEFAULT '[]',
   risk_level      TEXT NOT NULL CHECK (risk_level IN ('low','medium','high','critical')),
@@ -768,7 +771,7 @@ def build_graph(checkpointer: AsyncPostgresSaver):
     g.add_edge("clarify", "output_guard")
     g.add_conditional_edges("output_guard", route_after_output_guard,
                             {"respond": "respond", "regenerate": "resolution", "escalate": "escalation"})
-    g.add_edge("escalation", "respond")          # holding message
+    g.add_edge("escalation", "respond")          # fixed holding template (RULE-04)
     g.add_edge("respond", "memory_write")
     g.add_edge("memory_write", END)
 
@@ -1148,10 +1151,10 @@ preconditions:
   - expr: "count_refunds(customer.id, days=30) < 3"
     on_fail: require_supervisor
 rules:                      # first match wins
-  - when: "params.amount <= 50"
+  - when: "params.amount_usd <= 50"
     decision: auto_approve
     risk: low
-  - when: "params.amount <= 500"
+  - when: "params.amount_usd <= 500"
     decision: require_agent
     risk: medium
   - when: "true"
@@ -1162,6 +1165,9 @@ overrides:
     min_decision: require_agent
 approval_ttl_minutes: 240
 ```
+
+- `params.amount_usd` is the amount converted to USD at the daily exchange rate (decision Q2); the rate and its date are stored with the proposed action. A policy may add `region_overrides` with its own `rules` for a region.
+- A `require_supervisor` approval can also be decided by a `senior_agent` when `amount_usd ≤ 1,000` (RULE-01); enforced in §16.4.
 
 Expressions are evaluated with a sandboxed evaluator (`simpleeval` with a whitelist of functions and names). There is no `eval`.
 
@@ -1303,6 +1309,8 @@ async def decide(approval_id: UUID, body: DecisionIn,
     approval = await svc.get(approval_id, tenant_id=p.tenant_id)
     level = "high" if approval.required_role == "supervisor" else "medium"
     ensure(p, f"approvals:decide:{level}")
+    if level == "high" and "supervisor" not in p.roles and approval.action.amount_usd > 1000:
+        raise Forbidden("Senior agents can approve up to USD 1,000 (RULE-01)")
     return await svc.decide(approval, body, decided_by=p.user_id)
 ```
 

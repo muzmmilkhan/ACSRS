@@ -5,7 +5,7 @@
 | Field | Value |
 |---|---|
 | Document ID | ACSRP-HLD-001 |
-| Version | 1.0 |
+| Version | 1.1 |
 | Status | Draft for Review |
 | Date | 2026-12-25 |
 | Owner | Solution Architecture |
@@ -224,8 +224,8 @@ flowchart TD
 |---|---|---|
 | Supervisor planning, troubleshooting, resolution | Frontier reasoning model (e.g., `claude-opus-5-6`) | Adaptive thinking; structured outputs; tool use |
 | Classification, summarisation, memory extraction, guardrail judging | Fast, low-cost model (e.g., `claude-haiku-5-5` / `claude-sonnet-5-6`) | High volume; low latency |
-| Embeddings | Embedding model (API or self-hosted, e.g., BGE-M3 for dense + sparse) | Same model at index and query time |
-| Reranking | Cross-encoder (e.g., BGE-reranker-v2 / Cohere Rerank) | Top-50 → Top-8 |
+| Embeddings | Self-hosted BGE-M3 for dense + sparse (decision Q6); API provider as fallback | Same model at index and query time |
+| Reranking | Self-hosted cross-encoder, BGE-reranker-v2 (decision Q6); API (e.g., Cohere Rerank) as fallback | Top-50 → Top-8 |
 
 All model access goes through the **LLM Gateway**. It handles provider SDK clients, retries with backoff, fallbacks, prompt caching, token/cost metering and PII masking. The model IDs are configuration values, not code constants.
 
@@ -482,6 +482,8 @@ GitHub Actions (or the cloud-native equivalent) runs: lint → type check → un
 ---
 
 ## 15. Multi-Cloud Service Mapping
+
+> **Primary cloud: AWS** (decision Q4, ACSRP-DEC-001). Azure and GCP are reference deployments built in Phase 3.
 
 | Capability | AWS | Azure | GCP |
 |---|---|---|---|

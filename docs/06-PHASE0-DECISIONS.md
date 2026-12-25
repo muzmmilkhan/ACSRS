@@ -3,10 +3,12 @@
 | Field | Value |
 |---|---|
 | Document ID | ACSRP-DEC-001 |
-| Version | 0.1 (draft for decision) |
+| Version | 1.0 (approved) |
 | Date | 2026-12-25 |
 | Tracker tasks | P0-01, P0-02 (and P0-04, which is Q4) |
 | Sources | PRD §12 (Q1–Q6), BRD §8 (RULE-01–10), LLD §8.3, §14, §16.3 |
+
+> **Status: all recommendations approved by the repo owner on 2026-12-25.** The decisions are applied in BRD §8 (v1.1), PRD §12 (v1.1), HLD §5.4 and §15 (v1.1) and LLD §4.2, §8.2, §14.1 and §16.4 (v1.1).
 
 ## How to use this sheet
 
@@ -56,7 +58,7 @@ Items marked ⚠️ are **conflicts between documents**. They need a decision ev
 
 | Decision | Decided by | Date |
 |---|---|---|
-| ☐ Approve · ☐ Change: CRM = ______, Billing = ______, Orders = ______ | | |
+| ☑ Approve · ☐ Change: CRM = ______, Billing = ______, Orders = ______ | Repo owner | 2026-12-25 |
 
 ### Q2 – Are approval thresholds per region or currency?
 
@@ -73,7 +75,7 @@ Items marked ⚠️ are **conflicts between documents**. They need a decision ev
 
 | Decision | Decided by | Date |
 |---|---|---|
-| ☐ Approve · ☐ Change: ______ | | |
+| ☑ Approve · ☐ Change: ______ | Repo owner | 2026-12-25 |
 
 ### Q3 – Which categories are allowed in autopilot at GA?
 
@@ -97,7 +99,7 @@ Items marked ⚠️ are **conflicts between documents**. They need a decision ev
 
 | Decision | Decided by | Date |
 |---|---|---|
-| ☐ Approve · ☐ Change: ______ | | |
+| ☑ Approve · ☐ Change: ______ | Repo owner | 2026-12-25 |
 
 ### Q4 – Which cloud is primary for production, and which are reference deployments? (also P0-04)
 
@@ -111,7 +113,7 @@ Items marked ⚠️ are **conflicts between documents**. They need a decision ev
 
 | Decision | Decided by | Date |
 |---|---|---|
-| ☐ Approve AWS · ☐ Change: primary = ______ | | |
+| ☑ Approve AWS · ☐ Change: primary = ______ | Repo owner | 2026-12-25 |
 
 ### Q5 – What are the data residency requirements per customer segment?
 
@@ -128,7 +130,7 @@ Items marked ⚠️ are **conflicts between documents**. They need a decision ev
 
 | Decision | Decided by | Date |
 |---|---|---|
-| ☐ Approve · ☐ Change: ______ | | |
+| ☑ Approve · ☐ Change: ______ | Repo owner | 2026-12-25 |
 
 ### Q6 – Self-hosted embeddings and reranker, or an API?
 
@@ -145,7 +147,7 @@ Items marked ⚠️ are **conflicts between documents**. They need a decision ev
 
 | Decision | Decided by | Date |
 |---|---|---|
-| ☐ Approve · ☐ Change: ______ | | |
+| ☑ Approve · ☐ Change: ______ | Repo owner | 2026-12-25 |
 
 ---
 
@@ -174,7 +176,7 @@ Keep the existing safeguards from LLD §14.1: at least a supervisor when a custo
 
 | Decision | Decided by | Date |
 |---|---|---|
-| ☐ Approve · ☐ Change tiers: ______ · ☐ Remove senior-agent tier (update LLD §16.3 instead) | | |
+| ☑ Approve · ☐ Change tiers: ______ · ☐ Remove senior-agent tier (update LLD §16.3 instead) | Repo owner | 2026-12-25 |
 
 ### RULE-02 – Human approval for account deletion, ownership transfer and security changes
 
@@ -184,7 +186,7 @@ Keep the existing safeguards from LLD §14.1: at least a supervisor when a custo
 
 | Decision | Decided by | Date |
 |---|---|---|
-| ☐ Approve · ☐ Change: ______ | | |
+| ☑ Approve · ☐ Change: ______ | Repo owner | 2026-12-25 |
 
 ### RULE-03 – P1 acknowledgement and escalation
 
@@ -196,7 +198,7 @@ Keep the existing safeguards from LLD §14.1: at least a supervisor when a custo
 
 | Decision | Decided by | Date |
 |---|---|---|
-| ☐ Approve · ☐ Keep as written · ☐ Change: ______ | | |
+| ☑ Approve · ☐ Keep as written · ☐ Change: ______ | Repo owner | 2026-12-25 |
 
 ### RULE-04 ⚠️ – High-risk messages are escalated and not answered autonomously
 
@@ -210,7 +212,7 @@ Keep the existing safeguards from LLD §14.1: at least a supervisor when a custo
 
 | Decision | Decided by | Date |
 |---|---|---|
-| ☐ Approve templates · ☐ No message at all until a human replies · ☐ Change: ______ | | |
+| ☑ Approve templates · ☐ No message at all until a human replies · ☐ Change: ______ | Repo owner | 2026-12-25 |
 
 ### RULE-05 – VIP / Enterprise tickets need agent review
 
@@ -220,7 +222,7 @@ Keep the existing safeguards from LLD §14.1: at least a supervisor when a custo
 
 | Decision | Decided by | Date |
 |---|---|---|
-| ☐ Approve · ☐ Change: ______ | | |
+| ☑ Approve · ☐ Change: ______ | Repo owner | 2026-12-25 |
 
 ### RULE-06 – No invented policies, prices or commitments
 
@@ -230,7 +232,7 @@ Keep the existing safeguards from LLD §14.1: at least a supervisor when a custo
 
 | Decision | Decided by | Date |
 |---|---|---|
-| ☐ Approve · ☐ Change: ______ | | |
+| ☑ Approve · ☐ Change: ______ | Repo owner | 2026-12-25 |
 
 ### RULE-07 ⚠️ – PII masking
 
@@ -244,7 +246,7 @@ Keep the existing safeguards from LLD §14.1: at least a supervisor when a custo
 
 | Decision | Decided by | Date |
 |---|---|---|
-| ☐ Approve "always mask" · ☐ Keep DPA exception (update LLD §10.3) | | |
+| ☑ Approve "always mask" · ☐ Keep DPA exception (update LLD §10.3) | Repo owner | 2026-12-25 |
 
 ### RULE-08 – AI-generated KB articles need approval
 
@@ -254,7 +256,7 @@ Keep the existing safeguards from LLD §14.1: at least a supervisor when a custo
 
 | Decision | Decided by | Date |
 |---|---|---|
-| ☐ Approve · ☐ Change: ______ | | |
+| ☑ Approve · ☐ Change: ______ | Repo owner | 2026-12-25 |
 
 ### RULE-09 ⚠️ – Transfer to a human
 
@@ -268,7 +270,7 @@ Keep the existing safeguards from LLD §14.1: at least a supervisor when a custo
 
 | Decision | Decided by | Date |
 |---|---|---|
-| ☐ Approve "first request" · ☐ Keep "twice" (button still immediate) · ☐ Change: ______ | | |
+| ☑ Approve "first request" · ☐ Keep "twice" (button still immediate) · ☐ Change: ______ | Repo owner | 2026-12-25 |
 
 ### RULE-10 – Conversation retention
 
@@ -278,11 +280,11 @@ Keep the existing safeguards from LLD §14.1: at least a supervisor when a custo
 
 | Decision | Decided by | Date |
 |---|---|---|
-| ☐ Approve · ☐ Change: ______ months | | |
+| ☑ Approve · ☐ Change: ______ months | Repo owner | 2026-12-25 |
 
 ---
 
-## After decisions are made
+## Follow-up (completed 2026-12-25)
 
 1. Update BRD §8 (rules), PRD §12 (mark questions answered) and any LLD sections affected (§14.1 policy example, §16.3 RBAC, §10.3 masking, §8.3 thresholds).
 2. Record each decision in the tracker's Decisions Log (`docs/05-PHASE-TRACKER.md` §10).
