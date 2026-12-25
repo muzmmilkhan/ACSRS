@@ -39,7 +39,7 @@
 
 | ID | Milestone | Target | Exit Criteria | Status |
 |---|---|---|---|---|
-| M0 | Design sign-off | W2 | BRD/PRD/HLD/LLD approved; open questions answered | ⬜ |
+| M0 | Design sign-off | W2 | BRD/PRD/HLD/LLD approved; open questions answered | ✅ |
 | M1 | MVP (v0.1) | W12 | AI drafts accepted ≥ 60%; eval gates pass | ⬜ |
 | M2 | Beta (v0.5) | W20 | ≥ 30% autonomous resolution; 0 unauthorized actions | ⬜ |
 | M3 | GA (v1.0) | W24 | 99.9% SLO in staging; pen test passed; 3 clouds deployed | ⬜ |
