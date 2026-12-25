@@ -23,6 +23,9 @@ jobs:
       - name: Validate evals/datasets
         run: python3 evals/validate_datasets.py
 
+      - name: Data audit kit tests
+        run: python3 -m unittest discover -s scripts/data_audit
+
   api:
     name: API (ruff, mypy, pytest)
     runs-on: ubuntu-latest

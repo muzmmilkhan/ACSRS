@@ -28,12 +28,12 @@
 
 | Phase | Name | Weeks | Tasks | Done | Progress | Status |
 |---|---|---|---|---|---|---|
-| 0 | Discovery & Foundations | W1–W2 | 11 | 9 | 82% | 🟨 |
+| 0 | Discovery & Foundations | W1–W2 | 11 | 10 | 91% | 🟨 |
 | 1 | MVP – Co-pilot | W3–W12 | 43 | 0 | 0% | ⬜ |
 | 2 | Autonomous Tier-1 | W13–W20 | 21 | 0 | 0% | ⬜ |
 | 3 | GA & Multi-Cloud | W21–W24 | 16 | 0 | 0% | ⬜ |
 | 4 | Optimise | W25+ | 7 | 0 | 0% | ⬜ |
-| **Total** | | | **98** | **9** | **9%** | |
+| **Total** | | | **98** | **10** | **10%** | |
 
 ### Milestones
 
@@ -55,7 +55,7 @@
 |---|---|---|---|---|---|---|
 | P0-01 | Resolve open questions Q1–Q6 (CRM/billing systems, currency thresholds, autopilot categories, primary cloud, residency, self-hosted models) | PRD §12 | PM | W1 | – | ✅ |
 | P0-02 | Sign off business rules, approval thresholds and escalation rules | BRD §8, RULE-01..10 | PM | W1 | – | ✅ |
-| P0-03 | Data audit: documentation sources and 12 months of historical tickets | BRD §10 | AI | W1 | – | ⬜ |
+| P0-03 | Data audit: documentation sources and 12 months of historical tickets | BRD §10, `docs/08-DATA-AUDIT.md` | AI | W1 | – | ✅ |
 | P0-04 | Choose the primary production cloud; create cloud accounts and quotas | HLD §15, BRD §12 | PLAT | W1 | P0-01 | ✅ |
 | P0-05 | Architecture sign-off of BRD/PRD/HLD/LLD | BRD §1.2 | PM | W2 | P0-01, P0-02 | ✅ |
 | P0-06 | `git init`, monorepo scaffold, branch protection, CODEOWNERS | LLD §2 | PLAT | W1 | – | ✅ |
@@ -237,6 +237,7 @@ flowchart LR
 | Date | Task | Issue | Impact | Owner | Resolution | Status |
 |---|---|---|---|---|---|---|
 | 2026-12-25 | P0-07 | Local package indexes (uv and npm) are internal mirrors; lock files built from them point at URLs GitHub Actions can't reach, and the uv mirror lacks `langchain>=1.7.1` | CI can't run until `apps/api/uv.lock` and `apps/web/package-lock.json` are generated against public PyPI / npmjs | Repo owner | Both lock files regenerated against PyPI / npmjs (all entries resolved + integrity) | ✅ Resolved |
+| 2026-12-25 | P0-03 | No real docs or historical tickets are available; the audit kit was only run on synthetic data | P1-21 (resolved-tickets index), eval sets v1 and volume sizing (NFR-04, BR-29) rest on synthetic data until exports arrive | Support Ops | Get read-only US exports and run the audit (docs/08-DATA-AUDIT.md §7) before P1-21 and P1-41 | ⬜ Open |
 
 ## 10. Decisions Log
 
@@ -250,3 +251,4 @@ flowchart LR
 | 2026-12-25 | All Phase 0 decision-sheet recommendations approved (Q1–Q6, RULE-01–10): mocks modelled on Stripe/HubSpot; USD thresholds with daily FX and region overrides; 6 autopilot intents behind an eval gate; AWS primary; US-only until EU customers; self-hosted embeddings/reranker; RULE-01/-04/-07/-09 conflicts resolved. See docs/06-PHASE0-DECISIONS.md | P0-01, P0-02, P0-04 | Repo owner |
 | 2026-12-25 | Architecture review decisions approved: Supervisor routing on the mid-tier model, troubleshooting/resolution on the frontier model (AR-14); autopilot for the Q3 intents may start in Beta per intent once gated, BR-04 languages in Phase 4 (AR-21); category accuracy ≥ 92%, intent macro-F1 ≥ 0.90, P1 recall ≥ 0.98, faithfulness ≥ 0.95 before guardrails, hallucination < 2% of sent answers (AR-22). See docs/07-ARCHITECTURE-REVIEW.md | P0-05 | Repo owner |
 | 2026-12-25 | Architecture signed off (BRD/PRD/HLD v1.2, LLD v1.2): all 29 review findings and all 24 verification findings fixed; no open blockers. See docs/07-ARCHITECTURE-REVIEW.md (ACSRP-REV-001) | P0-05 | Repo owner |
+| 2026-12-25 | P0-03 closed with the audit method and tooling (`docs/08-DATA-AUDIT.md`, `scripts/data_audit/audit.py`, tests in CI) because no real data exists yet; the audit runs on real exports as a follow-up before P1-21 and P1-41 | P0-03 | Repo owner |
