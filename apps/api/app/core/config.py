@@ -1,0 +1,57 @@
+"""Application settings, read from environment variables (LLD §24).
+
+Secrets come from the cloud secret manager in deployed environments and from
+the git-ignored `infra/compose/.env` locally. Nothing here has a real secret
+as a default.
+"""
+
+from __future__ import annotations
+
+from functools import lru_cache
+from typing import Literal
+
+from pydantic import Field, SecretStr, field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from app import __version__
+
+Env = Literal["local", "test", "dev", "staging", "prod"]
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=None, extra="ignore", frozen=True)
+
+    app_env: Env = "local"
+    service_name: str = "api"
+    version: str = __version__
+    log_level: Literal["debug", "info", "warning", "error"] = "info"
+    cell_region: Literal["us", "eu"] = "us"
+
+    # Data stores. Local defaults match infra/compose (see its README); passwords are
+    # not defaulted, so a missing secret fails the readiness check instead of using a guess.
+    database_url: SecretStr | None = None
+    redis_url: SecretStr | None = None
+    qdrant_url: str = "http://localhost:6333"
+    qdrant_api_key: SecretStr | None = None
+
+    # Readiness probe: per-dependency timeout.
+    readiness_timeout_s: float = Field(default=2.0, gt=0, le=10)
+    # /readyz is unauthenticated: reuse a result for this long so probes can't flood the stores.
+    readiness_cache_s: float = Field(default=2.0, ge=0, le=30)
+
+    # Paths to the RFC 7807 problem types.
+    error_type_base: str = "https://acsrp.dev/errors/"
+
+    @field_validator("app_env", "log_level", mode="before")
+    @classmethod
+    def _lowercase(cls, value: object) -> object:
+        return value.lower() if isinstance(value, str) else value  # LOG_LEVEL=INFO is common
+
+    @property
+    def is_prod(self) -> bool:
+        return self.app_env == "prod"
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

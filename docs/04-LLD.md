@@ -1860,6 +1860,8 @@ Responses include `X-RateLimit-Limit`, `X-RateLimit-Remaining` and `Retry-After`
 }
 ```
 
+Until OpenTelemetry tracing lands (P1-40), the per-request `request_id` (from `X-Request-ID`, echoed in responses and in the problem `trace_id`) is the correlation field; `trace_id`/`span_id` are added by P1-40.
+
 Rules: no raw message bodies at any level; PII fields are redacted by a processor using the same recognisers as the LLM gateway (§10.3); Langfuse traces receive only masked prompts and outputs; `debug` is disabled in prod.
 
 ### 20.2 Tracing
@@ -2056,12 +2058,14 @@ FROM python:3.13-slim
 RUN useradd -u 10001 -m appuser
 WORKDIR /app
 COPY --from=build /app /app
-ENV PATH="/app/.venv/bin:$PATH" PYTHONUNBUFFERED=1
+ENV PATH="/app/.venv/bin:$PATH" PYTHONUNBUFFERED=1 APP_ENV=prod WEB_CONCURRENCY=4
 USER 10001
 EXPOSE 8000
-HEALTHCHECK CMD python -c "import urllib.request;urllib.request.urlopen('http://localhost:8000/healthz')"
-CMD ["gunicorn","app.main:app","-k","uvicorn.workers.UvicornWorker","-w","4","-b","0.0.0.0:8000"]
+HEALTHCHECK --start-period=10s CMD python -c "import urllib.request;urllib.request.urlopen('http://localhost:8000/healthz')"
+CMD ["gunicorn","app.main:app","-k","uvicorn_worker.UvicornWorker","-b","0.0.0.0:8000"]
 ```
+
+The file is `infra/docker/api.Dockerfile` (P1-01). Gunicorn reads the worker count from `WEB_CONCURRENCY`; the image defaults to `APP_ENV=prod`, which turns off the OpenAPI docs and debug logging.
 
 ### 25.2 Docker Compose (local)
 

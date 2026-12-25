@@ -55,6 +55,26 @@ jobs:
       - name: Pytest (unit)
         run: uv run pytest -m "not integration"
 
+  api-image:
+    name: API image (build + smoke)
+    runs-on: ubuntu-latest
+    needs: api
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build image
+        run: docker build -f infra/docker/api.Dockerfile -t acsrp-api:ci .
+
+      - name: Smoke test /healthz
+        run: |
+          docker run -d --name api -p 8000:8000 acsrp-api:ci
+          for i in $(seq 1 30); do
+            if curl -fsS http://localhost:8000/healthz; then echo; exit 0; fi
+            sleep 1
+          done
+          docker logs api
+          exit 1
+
   web:
     name: Web (eslint, tsc, vitest)
     runs-on: ubuntu-latest
