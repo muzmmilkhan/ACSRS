@@ -5,7 +5,7 @@
 | Field | Value |
 |---|---|
 | Document ID | ACSRP-HLD-001 |
-| Version | 1.1 |
+| Version | 1.2 |
 | Status | Draft for Review |
 | Date | 2026-12-25 |
 | Owner | Solution Architecture |
@@ -216,14 +216,15 @@ flowchart TD
 - **Loop guards:** max 25 graph steps, 15 tool calls, 3 retrieval iterations, 2 clarifying rounds.
 - **Confidence gates:** each specialist returns a confidence value. If the overall confidence is below the threshold, the case goes to the Escalation Agent.
 - **Deterministic overrides:** rule-based escalation (RULE-04) runs *before* any LLM reasoning.
-- **Model tiering:** a lightweight model handles classification, guardrails and summaries; the main reasoning model handles planning, troubleshooting and resolution.
+- **Model tiering:** a lightweight model handles classification, guardrails and summaries; a mid-tier model handles Supervisor routing, knowledge answers and escalation; the frontier reasoning model handles troubleshooting and resolution planning (§5.4, LLD §10.2).
 
 ### 5.4 LLM Strategy
 
 | Use | Default Model Class | Notes |
 |---|---|---|
-| Supervisor planning, troubleshooting, resolution | Frontier reasoning model (e.g., `claude-opus-5-6`) | Adaptive thinking; structured outputs; tool use |
-| Classification, summarisation, memory extraction, guardrail judging | Fast, low-cost model (e.g., `claude-haiku-5-5` / `claude-sonnet-5-6`) | High volume; low latency |
+| Troubleshooting, resolution planning | Frontier reasoning model (e.g., `claude-opus-5-6`) | Adaptive thinking; structured outputs; tool use |
+| Supervisor routing, knowledge answers, escalation decisions | Mid-tier model (e.g., `claude-sonnet-5-6`) | Runs on every step; latency-sensitive; structured `RouteDecision` |
+| Classification, summarisation, memory extraction, guardrail judging | Fast, low-cost model (e.g., `claude-haiku-5-5`) | High volume; low latency |
 | Embeddings | Self-hosted BGE-M3 for dense + sparse (decision Q6); API provider as fallback | Same model at index and query time |
 | Reranking | Self-hosted cross-encoder, BGE-reranker-v2 (decision Q6); API (e.g., Cohere Rerank) as fallback | Top-50 → Top-8 |
 

@@ -34,15 +34,15 @@
 | AR-11 | Action names differ between the PRD catalogue and the MCP tools (`force_logout_all_sessions`/`force_logout_all`, `change_subscription_plan`/`change_plan`, `create_bug_report`/`create_bug`); 6 catalogue actions have no tool | PRD §4.6.1 vs LLD §11.1 | Align names; add the tools or mark the actions out of scope | ⬜ |
 | AR-12 | `identity` MCP server missing from the repo layout, HLD and compose; allow-list prefixes (`internal.`, `memory.`, `kb.`, …) match no server; HLD uses different tool names | LLD §2, §11.1–11.2; HLD §4, §5.2 | Add `mcp-servers/identity`; list in-process tools in a tool registry; use one set of names | ⬜ |
 | AR-13 | RBAC matrix lacks permissions used by endpoints: `approvals:read`, `agent_runs:create`, `memory:read`, `feedback:create`; `service` can't create runs | LLD §7.2 vs §16.3 | Add the rows | ⬜ |
-| AR-14 | Model tier conflict: HLD puts "Supervisor planning" on the frontier model; LLD routes `route` to the mid-tier model | HLD §5.4 vs LLD §10.2 | Pick one (decision needed) | ⬜ |
+| AR-14 | Model tier conflict: HLD puts "Supervisor planning" on the frontier model; LLD routes `route` to the mid-tier model | HLD §5.4 vs LLD §10.2 | Pick one (decision needed) | ✅ |
 | AR-15 | `EscalationDecision.holding_message: str` is generated text; RULE-04 allows only fixed templates | LLD §9 | Replace with `holding_template_id` (one per risk type), rendered in `respond` | ⬜ |
 | AR-16 | The automatic protective logout (RULE-02, Journey C) can't run: hard flags go straight to escalation, and co-pilot mode turns auto-approvals into agent approvals | LLD §8.2, §14.2 | Add an exempt protective-action step on the escalation path | ⬜ |
 | AR-17 | Approved autopilot scope (Q3) and VIP review (RULE-05) have no design: nothing stops autopilot outside the 6 intents or for P1/VIP/risk-flagged tickets | LLD §8, §14 | Autopilot allow-list + entry-gate config; send check in `respond_node` | ⬜ |
 | AR-18 | First-request human transfer (RULE-09, BR-17) has no route or widget endpoint; §28 maps BR-17 wrongly | LLD §7.2, §8.3, §28 | `HUMAN_REQUESTED` hard flag; widget handoff endpoint; fix the matrix row | ⬜ |
 | AR-19 | Data residency (Q5) isn't designed: no per-tenant routing of stores or LLM inference; DR "warm standby in a secondary region" ignores the no-cross-region rule; BRD §16 says EU/US storage while the MVP is US-only | HLD §14, §17; LLD §4.2, §24; BRD §16 | Add a residency section; per-tenant store and inference routing; region-aware DR | ⬜ |
 | AR-20 | "Always mask" (RULE-07) is weaker in two places: PRD says "masked for the LLM unless needed"; LLD masks only emails, phones and cards | PRD FR-CUS-05; LLD §10.3 | "Always masked; needed fields restored after the call"; add names, addresses, account IDs | ⬜ |
-| AR-21 | Roadmap conflicts: Beta exit needs ≥ 30% autonomous resolution but autopilot starts at GA; BR-04 wants 5 languages in Phase 2, roadmaps say Phase 4 / v1.x | BRD §15, BR-04; PRD §9 | Align (decision needed) | ⬜ |
-| AR-22 | Quality targets differ: classification "≥ 92%" (BRD) vs "macro-F1 ≥ 0.90" (LLD); hallucination < 2% (BRD) vs faithfulness ≥ 0.95 (NFR-10) | BRD §4, §9; PRD NFR-10; LLD §21.2 | One metric and number for each, defined the same everywhere (decision needed) | ⬜ |
+| AR-21 | Roadmap conflicts: Beta exit needs ≥ 30% autonomous resolution but autopilot starts at GA; BR-04 wants 5 languages in Phase 2, roadmaps say Phase 4 / v1.x | BRD §15, BR-04; PRD §9 | Align (decision needed) | ✅ |
+| AR-22 | Quality targets differ: classification "≥ 92%" (BRD) vs "macro-F1 ≥ 0.90" (LLD); hallucination < 2% (BRD) vs faithfulness ≥ 0.95 (NFR-10) | BRD §4, §9; PRD NFR-10; LLD §21.2 | One metric and number for each, defined the same everywhere (decision needed) | ✅ |
 | AR-23 | Retention (RULE-10) has no job; erasure (BR-24, NFR-08) covers only memory, not tickets, messages, attachments or vectors; no consent or subject-access design | LLD §13.2, §18 | Retention/anonymisation job; full data-subject erasure and access workflow | ⬜ |
 
 ## Minor
@@ -62,11 +62,11 @@
 |---|---|
 | Decision sheet refers to "LLD §16.4" instead of §16.3 | The reference is correct: the senior-agent cap check is in §16.4 (FastAPI Enforcement). |
 
-## Decisions needed before fixing
+## Decisions (approved by the repo owner, 2026-12-25)
 
-| ID | Question | Recommendation |
+| ID | Question | Decision |
 |---|---|---|
-| AR-14 | Which model tier runs the Supervisor? | Classification and routing on the mid-tier model (frequent, simple, latency-sensitive); planning-heavy nodes (troubleshooting, resolution) on the frontier model. Update the HLD §5.4 row to match the LLD. |
+| AR-14 | Which model tier runs the Supervisor? | Classification stays on the lightweight model and Supervisor routing runs on the mid-tier model (frequent, simple, latency-sensitive); planning-heavy nodes (troubleshooting, resolution) on the frontier model. Update the HLD §5.4 row to match the LLD. |
 | AR-21 | When can autopilot start, and when do the extra languages arrive? | Autopilot for the approved intents may start in **Beta** once each intent passes its gate, so the Beta exit target stays ≥ 30% autonomous resolution of Tier-1. Move BR-04's 5 extra languages to **Phase 4**, matching both roadmaps. |
 | AR-22 | Which quality metrics are the targets? | Keep both numbers, defined differently: category accuracy ≥ 92% and intent macro-F1 ≥ 0.90; P1 recall ≥ 0.98. Faithfulness ≥ 0.95 is claim-level before guardrails; hallucination rate < 2% is the share of **sent** answers containing an unsupported claim, after guardrails. |
 
@@ -80,6 +80,9 @@
 | AR-04 | Lock TTL 60 s renewed every 20 s by heartbeat with owner token; compare-and-delete release; run stops if renewal fails | LLD §5, §18.2, §27 |
 | AR-05 | Catalogue row and US-03 use the four RULE-01 tiers plus the 3+ refunds rule; boundary tests listed | PRD §4.6.1, §10; LLD §27 |
 | AR-06 | Policy sets `required_role` (`agent`, `senior_agent`, `supervisor`); only the USD 500–1,000 amount rule allows `senior_agent`; preconditions and overrides can only tighten and force `supervisor`; missing amount is denied; preconditions no longer return early; the API checks the role and re-runs the policy on edited params | LLD §4.2, §9, §14.1, §14.2, §16.3, §16.4 |
+| AR-14 | HLD §5.4 split into three tiers matching LLD §10.2; model-tiering bullet updated | HLD §5.3, §5.4 |
+| AR-21 | Autopilot for the Q3 intents in Phase 2 / Beta, per intent once gated; GA keeps the same intents; BR-04 languages in Phase 4 / v1.x | BRD BR-04, §15; PRD §9, §12 Q3 |
+| AR-22 | Category accuracy ≥ 92%, intent macro-F1 ≥ 0.90, P1 recall ≥ 0.98; faithfulness ≥ 0.95 claim-level before guardrails; hallucination < 2% of sent answers after guardrails | BRD BO-8, §9; PRD NFR-10; LLD §21.2 |
 
 Still open and related: AR-08 (rules read `params.amount_usd`, while the new code reads `ctx.amount_usd`; settle the name there) and AR-09 (`execute()` must run with `edited_params` and require `approved`).
 

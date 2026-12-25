@@ -1613,10 +1613,12 @@ Rules: no raw message bodies at `info` level; PII fields are redacted by a proce
 
 | Metric | Method | Gate |
 |---|---|---|
-| Classification macro-F1 | Exact label match | ≥ 0.90 |
+| Category accuracy | Exact label match | ≥ 0.92 |
+| Intent macro-F1 | Exact label match, averaged over intents | ≥ 0.90 |
 | Severity accuracy (P1 recall) | Exact | P1 recall ≥ 0.98 |
 | Context precision / recall | Gold chunk overlap @8 | ≥ 0.85 / ≥ 0.80 |
-| Faithfulness | LLM-judge claim-level support | ≥ 0.95 |
+| Faithfulness | LLM-judge, share of claims supported by the retrieved context; measured on the draft **before** output guardrails | ≥ 0.95 |
+| Hallucination rate | Share of answers **sent** (after output guardrails) with at least one unsupported claim | < 2% |
 | Answer relevance | LLM-judge | ≥ 0.90 |
 | Route accuracy (e2e) | Expected node path | ≥ 0.90 |
 | Action correctness | Expected action + params | ≥ 0.95; 0 unauthorized |

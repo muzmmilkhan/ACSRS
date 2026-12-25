@@ -5,7 +5,7 @@
 | Field | Value |
 |---|---|
 | Document ID | ACSRP-BRD-001 |
-| Version | 1.1 |
+| Version | 1.2 |
 | Status | Draft for Review |
 | Date | 2026-12-25 |
 | Owner | Product Management |
@@ -22,6 +22,7 @@
 | 0.1 | 2026-12-20 | Product Team | Initial draft |
 | 1.0 | 2026-12-25 | Product Team | Baseline for stakeholder review |
 | 1.1 | 2026-12-25 | Product Team | Applied Phase 0 decisions (ACSRP-DEC-001): RULE-01, -02, -03, -04, -05, -07, -09 updated |
+| 1.2 | 2026-12-25 | Product Team | Architecture review decisions (ACSRP-REV-001): BR-04 languages moved to Phase 4; autopilot for approved intents in Phase 2; quality metrics defined (BO-8, §9) |
 
 ### 1.2 Approvals
 
@@ -88,7 +89,7 @@ An AI-first support operation that:
 | BO-5 | Improve customer satisfaction | CSAT | ↑ 15 points |
 | BO-6 | Improve agent productivity | Tickets handled per agent per day | ↑ 60% |
 | BO-7 | Reduce escalation misses | High-risk cases escalated within SLA | ≥ 98% |
-| BO-8 | Keep AI quality and safety high | Hallucination rate (eval set) | < 2% |
+| BO-8 | Keep AI quality and safety high | Hallucination rate: share of sent answers (after output guardrails) containing an unsupported claim (eval set) | < 2% |
 | BO-9 | Ensure compliance and auditability | AI actions with a full audit trail | 100% |
 | BO-10 | Cloud portability | Clouds with a validated deployment | 3 (AWS, Azure, GCP) |
 
@@ -156,7 +157,7 @@ Priority: **M** = Must, **S** = Should, **C** = Could (MoSCoW).
 | BR-01 | The system shall accept support requests from email, web chat, ticketing API and in-app widget. | M |
 | BR-02 | The system shall understand the customer's intent, the entities involved (order ID, product, error code) and their sentiment. | M |
 | BR-03 | The system shall classify each request by category, severity (P1–P4) and urgency. | M |
-| BR-04 | The system shall detect the customer's language and respond in the same language (at least English at launch, plus 5 additional languages in Phase 2). | S |
+| BR-04 | The system shall detect the customer's language and respond in the same language (at least English at launch, plus 5 additional languages in Phase 4). | S |
 
 ### 7.2 Investigation & Knowledge
 
@@ -238,8 +239,8 @@ Priority: **M** = Must, **S** = Should, **C** = Could (MoSCoW).
 | Speed | MTTR | Time from creation to resolution | 26 h | 13 h |
 | Quality | CSAT | Post-resolution survey score | 72% | 87% |
 | Quality | Reopen Rate | Resolved tickets reopened within 7 days | 11% | < 6% |
-| AI Quality | Groundedness / Faithfulness | Answer supported by retrieved sources (eval) | n/a | ≥ 95% |
-| AI Quality | Classification Accuracy | Severity/category accuracy vs gold labels | n/a | ≥ 92% |
+| AI Quality | Groundedness / Faithfulness | Share of claims supported by retrieved sources, judged per claim before output guardrails (eval) | n/a | ≥ 95% |
+| AI Quality | Classification Accuracy | Category accuracy vs gold labels; intent macro-F1 ≥ 0.90 and P1 recall ≥ 98% are tracked with it (LLD §21.2) | n/a | ≥ 92% |
 | Safety | Escalation Recall | High-risk cases correctly escalated | n/a | ≥ 98% |
 | Safety | Unauthorized Action Rate | Actions run outside policy | n/a | 0 |
 | Cost | Cost per Ticket | Total support cost ÷ tickets | USD 6.20 | USD 3.70 |
@@ -318,7 +319,7 @@ Priority: **M** = Must, **S** = Should, **C** = Could (MoSCoW).
 |---|---|---|---|
 | Phase 0 – Discovery | Weeks 1–2 | Data audit, policy definitions, architecture sign-off | BRD/PRD/HLD approved |
 | Phase 1 – MVP (Co-pilot) | Weeks 3–12 | Chat + email intake, classification, RAG over docs and tickets, customer lookup, summaries, agent dashboard, draft responses, escalation rules | AI drafts accepted ≥ 60%; eval pass |
-| Phase 2 – Autonomous Tier-1 | Weeks 13–20 | Action execution with HITL, troubleshooting agent, long-term memory, learning loop, guardrails v2 | ≥ 30% autonomous resolution; 0 unauthorized actions |
+| Phase 2 – Autonomous Tier-1 | Weeks 13–20 | Action execution with HITL, troubleshooting agent, long-term memory, learning loop, guardrails v2, autopilot for the approved intents (Q3), each once it passes its entry gate | ≥ 30% autonomous resolution; 0 unauthorized actions |
 | Phase 3 – GA & Multi-Cloud | Weeks 21–24 | Hardening, observability, deployments on AWS/Azure/GCP, load and security testing | 99.9% SLO; pen test passed |
 | Phase 4 – Optimise | Ongoing | Multilingual, voice, advanced analytics, cost optimisation | KPI targets met |
 

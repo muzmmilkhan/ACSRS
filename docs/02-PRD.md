@@ -314,7 +314,7 @@ Priority: **P0** = MVP must-have, **P1** = GA, **P2** = later.
 | Security | NFR-07 | OWASP ASVS L2; OWASP Top 10 for LLM applications mitigations; TLS 1.2+; AES-256 at rest; secrets in a vault. |
 | Privacy | NFR-08 | PII redaction in logs and traces; data residency per tenant; erasure within 30 days. |
 | Observability | NFR-09 | 100% of requests traced (OpenTelemetry); structured JSON logs; metrics dashboards and alerts. |
-| AI Quality | NFR-10 | Faithfulness ≥ 0.95, answer relevance ≥ 0.90, context precision ≥ 0.85 on the gold eval set; release blocked on regression > 3%. |
+| AI Quality | NFR-10 | On the gold eval sets: category accuracy ≥ 92%, intent macro-F1 ≥ 0.90, P1 recall ≥ 0.98; faithfulness ≥ 0.95 (claim-level, before output guardrails); hallucination rate < 2% of sent answers (after output guardrails); answer relevance ≥ 0.90; context precision ≥ 0.85. Release blocked on regression > 3%. |
 | Cost | NFR-11 | Average LLM cost ≤ USD 0.15 per autonomously resolved ticket. |
 | Accessibility | NFR-12 | Dashboard and widget meet WCAG 2.1 AA. |
 | Portability | NFR-13 | Runs on any Kubernetes cluster; cloud specifics isolated in IaC and adapters. |
@@ -354,9 +354,9 @@ Priority: **P0** = MVP must-have, **P1** = GA, **P2** = later.
 | Release | Contents |
 |---|---|
 | **MVP (v0.1)** | Chat + email + API intake; classification; hybrid RAG + rerank over docs & tickets; Customer Agent (read-only); summaries; co-pilot drafts; rule-based escalation; dashboard (Inbox, Workspace, Trace, Admin basics); auth + RBAC; Docker Compose |
-| **Beta (v0.5)** | Troubleshooting Agent; Resolution Agent with action catalogue + HITL approvals; long-term memory; guardrails v2; eval harness; observability; Kubernetes deployment on the primary cloud |
-| **GA (v1.0)** | Autopilot mode per category; learning loop; KB gap reports; analytics; multi-cloud deployments (AWS, Azure, GCP); load and pen testing |
-| **v1.x** | Multilingual; voice; proactive support; advanced routing; per-tenant model tuning |
+| **Beta (v0.5)** | Troubleshooting Agent; Resolution Agent with action catalogue + HITL approvals; long-term memory; guardrails v2; eval harness; observability; Kubernetes deployment on the primary cloud; autopilot for the approved intents (§12 Q3), switched on per intent once it passes its entry gate |
+| **GA (v1.0)** | Autopilot generally available for the approved intents (no new intents without a decision); learning loop; KB gap reports; analytics; multi-cloud deployments (AWS, Azure, GCP); load and pen testing |
+| **v1.x** | Multilingual (5 additional languages, BR-04); voice; proactive support; advanced routing; per-tenant model tuning |
 
 ---
 
@@ -419,7 +419,7 @@ Decisions approved on 2026-12-25; details and rationale in `docs/06-PHASE0-DECIS
 |---|---|---|---|
 | Q1 | Which CRM/billing systems are in scope for the first integration? | Support Ops | MVP uses mock adapters modelled on Stripe (billing) and HubSpot (CRM); real APIs in Phase 2. Order system: in-house, mocked until named |
 | Q2 | Are approval thresholds per region/currency? | Finance | Thresholds in USD; amounts converted at a daily rate (rate stored for audit); per-region overrides in policy config |
-| Q3 | Which categories are allowed in autopilot at GA? | Head of Support | Only `feature_question`, `setup_help`, `order_status`, `invoice_request`, `password_reset` and `duplicate_charge` ≤ USD 50. Each needs ≥ 95% eval accuracy and 2 weeks in co-pilot with ≥ 90% of drafts sent unchanged or with minor edits. Never security, legal, P1, VIP/Enterprise or risk-flagged tickets |
+| Q3 | Which categories are allowed in autopilot at GA? | Head of Support | Only `feature_question`, `setup_help`, `order_status`, `invoice_request`, `password_reset` and `duplicate_charge` ≤ USD 50. Each needs ≥ 95% eval accuracy and 2 weeks in co-pilot with ≥ 90% of drafts sent unchanged or with minor edits. Never security, legal, P1, VIP/Enterprise or risk-flagged tickets. An intent may go live in Beta once it passes the gate (review finding AR-21) |
 | Q4 | Which cloud is primary for production vs reference? | Engineering | AWS primary; Azure and GCP reference deployments (Phase 3) |
 | Q5 | Data residency requirements per customer segment? | Legal | Single US region for MVP and Beta (synthetic or non-EU data only); EU region for data and LLM inference before onboarding EU/UK customers; residency set per tenant in config |
 | Q6 | Self-hosted embeddings/reranker vs API? | AI Team | Self-host BGE-M3 and the BGE reranker (CPU for MVP, GPU from Beta if needed); API provider as fallback |
