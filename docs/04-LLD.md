@@ -47,7 +47,7 @@ acsrp/
 │       │   ├── api/v1/              # routers
 │       │   ├── schemas/             # Pydantic DTOs
 │       │   ├── services/            # business logic
-│       │   ├── agents/              # LangGraph graph, nodes, prompts, state
+│       │   ├── agents/              # LangGraph graph, nodes, prompts, state, in-process tools (§11.2)
 │       │   │   ├── graph.py
 │       │   │   ├── state.py
 │       │   │   ├── nodes/
@@ -71,7 +71,7 @@ acsrp/
 │       │   └── evals/
 │       └── tests/
 ├── mcp-servers/
-│   ├── crm/  ├── billing/  ├── orders/  ├── diagnostics/  └── tickets/
+│   ├── crm/  ├── billing/  ├── orders/  ├── identity/  ├── diagnostics/  └── tickets/
 ├── infra/
 │   ├── docker/ (Dockerfiles)
 │   ├── compose/docker-compose.yml
@@ -169,7 +169,9 @@ CREATE EXTENSION IF NOT EXISTS "citext";
 CREATE TABLE tenants (
   id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   name          TEXT NOT NULL,
-  region        TEXT NOT NULL DEFAULT 'us',
+  region        TEXT NOT NULL DEFAULT 'us' CHECK (region IN ('us','eu')),  -- home cell, immutable (HLD §14.4)
+  retention_months INT NOT NULL DEFAULT 24,  -- RULE-10, per region/tenant
+  legal_hold    BOOLEAN NOT NULL DEFAULT FALSE,
   settings      JSONB NOT NULL DEFAULT '{}',
   created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
 );
@@ -231,6 +233,8 @@ CREATE TABLE customers (
   phone_enc      BYTEA,
   tier           TEXT NOT NULL DEFAULT 'standard' CHECK (tier IN ('standard','pro','enterprise','vip')),
   locale         TEXT DEFAULT 'en',
+  memory_opt_out BOOLEAN NOT NULL DEFAULT FALSE,  -- consent: no long-term memory (BR-24)
+  anonymised_at  TIMESTAMPTZ,
   created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
   UNIQUE (tenant_id, external_id),
   UNIQUE (tenant_id, email)
@@ -335,6 +339,8 @@ CREATE TABLE proposed_actions (
   policy_rule_id  TEXT,
   status          TEXT NOT NULL DEFAULT 'proposed'
                   CHECK (status IN ('proposed','pending_approval','approved','rejected','executing','succeeded','failed','denied','expired')),
+  final_params    JSONB,                      -- params to execute: approver's edit or params (§14.3)
+  executing_since TIMESTAMPTZ,
   idempotency_key TEXT UNIQUE NOT NULL,
   created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
 );
@@ -494,13 +500,28 @@ CREATE TABLE audit_log (
 -- REVOKE UPDATE, DELETE ON audit_log FROM app_role;
 
 CREATE TABLE policies (
-  id          TEXT PRIMARY KEY,              -- refund.tiered
-  tenant_id   UUID NOT NULL,
+  tenant_id   UUID NOT NULL REFERENCES tenants(id),
+  id          TEXT NOT NULL,                 -- refund.tiered
   version     INT NOT NULL,
-  definition  JSONB NOT NULL,                -- see §9
-  is_active   BOOLEAN NOT NULL DEFAULT TRUE,
+  definition  JSONB NOT NULL,                -- see §14.1
+  is_active   BOOLEAN NOT NULL DEFAULT FALSE,
   updated_by  UUID,
-  updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+  updated_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (tenant_id, id, version)
+);
+CREATE UNIQUE INDEX ux_policies_active ON policies (tenant_id, id) WHERE is_active;  -- one live version
+-- PUT /admin/policies/{id} inserts version+1 and switches is_active in one transaction; old versions stay for audit.
+
+CREATE TABLE message_templates (             -- holding and handoff messages (RULE-04, FR-ESC-05)
+  tenant_id   UUID NOT NULL REFERENCES tenants(id),
+  id          TEXT NOT NULL,                 -- holding.security, holding.human_handoff, ...
+  language    TEXT NOT NULL,
+  version     INT NOT NULL,
+  body        TEXT NOT NULL,                 -- only {ticket_number} and {eta} placeholders
+  legal_approved_by UUID,                    -- required for RULE-04 risk types
+  is_active   BOOLEAN NOT NULL DEFAULT FALSE,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (tenant_id, id, language, version)
 );
 
 CREATE TABLE eval_runs (
@@ -524,7 +545,7 @@ Every table that holds tenant data has `tenant_id NOT NULL` and row-level securi
 -- users, api_keys, customers, tickets, messages, agent_runs, agent_steps,
 -- proposed_actions, approval_requests, action_executions, escalations,
 -- ticket_summaries, memory_facts, memory_episodes, kb_sources, kb_documents,
--- kb_chunks, feedback, audit_log, policies
+-- kb_chunks, feedback, audit_log, policies, message_templates
 DO $$
 DECLARE t text;
 BEGIN
@@ -532,7 +553,7 @@ BEGIN
     'agent_runs','agent_steps','proposed_actions','approval_requests',
     'action_executions','escalations','ticket_summaries','memory_facts',
     'memory_episodes','kb_sources','kb_documents','kb_chunks','feedback',
-    'audit_log','policies']
+    'audit_log','policies','message_templates']
   LOOP
     EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
     EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', t);
@@ -640,6 +661,7 @@ The `langgraph-checkpoint-postgres` `AsyncPostgresSaver` is used. It creates the
 | GET | `/me` | Current user, roles, permissions | authenticated |
 | POST | `/widget/sessions` | Create customer chat session | public (rate-limited) |
 | POST | `/widget/sessions/{sid}/messages` | Customer sends message | widget session |
+| POST | `/widget/sessions/{sid}/handoff` | "Talk to a human" button (RULE-09): escalates at once, no LLM call | widget session |
 | WS | `/ws/widget/{sid}` | Stream AI response tokens/events | widget session |
 | POST | `/channels/email/inbound` | Inbound email webhook (signature-verified) | provider signature |
 | POST | `/tickets` | Create ticket (external systems) | `tickets:create` |
@@ -662,7 +684,9 @@ The `langgraph-checkpoint-postgres` `AsyncPostgresSaver` is used. It creates the
 | GET | `/customers/{id}` | Customer 360 | `customers:read` |
 | GET | `/customers/{id}/memory` | Memory facts + episodes | `memory:read` |
 | PATCH | `/customers/{id}/memory/{fact_id}` | Edit fact | `memory:write` |
-| DELETE | `/customers/{id}/memory` | Erase memory (GDPR) | `memory:erase` |
+| DELETE | `/customers/{id}/memory` | Erase memory only | `memory:erase` |
+| GET | `/customers/{id}/export` | Data subject access export (§13.3) | `privacy:export` |
+| POST | `/customers/{id}/erasure` | Full data subject erasure (§13.3) | `privacy:erase` |
 | POST | `/kb/sources` | Add knowledge source | `kb:manage` |
 | POST | `/kb/sources/{id}/sync` | Trigger ingestion | `kb:manage` |
 | POST | `/kb/documents` | Upload document (multipart) | `kb:manage` |
@@ -670,9 +694,11 @@ The `langgraph-checkpoint-postgres` `AsyncPostgresSaver` is used. It creates the
 | GET | `/kb/gaps` | KB gap report | `kb:read` |
 | GET | `/kb/review` | AI-generated articles to review | `kb:manage` |
 | POST | `/kb/review/{doc_id}/decision` | Publish/reject | `kb:manage` |
-| POST | `/feedback` | Submit feedback | `feedback:create` / widget |
+| POST | `/feedback` | Submit feedback | `feedback:create`, or a widget session for customer CSAT/thumbs |
 | GET | `/analytics/kpis?from&to` | KPI aggregates | `analytics:read` |
 | GET/PUT | `/admin/policies/{id}` | Read/update policy (versioned) | `admin:policies` |
+| GET/PUT | `/admin/autopilot` | Autopilot intents and gates (§8.6) | `admin:autopilot` |
+| GET/PUT | `/admin/templates/{id}` | Holding/handoff templates (RULE-04) | `admin:templates` |
 | GET/POST | `/admin/users` | User management | `admin:users` |
 | POST | `/admin/api-keys` | Create API key (shown once) | `admin:api_keys` |
 | GET | `/audit?filters` | Audit log | `audit:read` |
@@ -759,10 +785,13 @@ class SupportState(TypedDict, total=False):
     escalation: "EscalationDecision | None"
     reply: "CustomerReply | None"
 
-    # control
+    # control (counters are initialised to 0 by run_agent; see §8.3)
+    effective_mode: Literal["copilot", "autopilot", "human"]   # §8.6
     next_node: str | None
+    output_flags: list[str]                    # set by output_guard
     clarify_rounds: int
     retrieval_iterations: int
+    regenerate_count: int
     step_count: int
     tool_call_count: int
     errors: Annotated[list[str], add]
@@ -779,6 +808,7 @@ def build_graph(checkpointer: AsyncPostgresSaver):
     g = StateGraph(SupportState)
 
     g.add_node("input_guard", input_guardrails_node)
+    g.add_node("protect", protective_action_node)    # RULE-02 exception, §8.7
     g.add_node("memory_recall", memory_recall_node)
     g.add_node("supervisor", supervisor_node)
     g.add_node("customer", customer_agent_node)
@@ -796,7 +826,9 @@ def build_graph(checkpointer: AsyncPostgresSaver):
 
     g.add_edge(START, "input_guard")
     g.add_conditional_edges("input_guard", route_after_input_guard,
-                            {"escalate": "escalation", "continue": "memory_recall"})
+                            {"protect": "protect", "escalate": "escalation",
+                             "continue": "memory_recall"})
+    g.add_edge("protect", "escalation")
     g.add_edge("memory_recall", "supervisor")
     g.add_conditional_edges("supervisor", route_from_supervisor, {
         "customer": "customer", "knowledge": "knowledge",
@@ -816,7 +848,7 @@ def build_graph(checkpointer: AsyncPostgresSaver):
     g.add_edge("clarify", "output_guard")
     g.add_conditional_edges("output_guard", route_after_output_guard,
                             {"respond": "respond", "regenerate": "resolution", "escalate": "escalation"})
-    g.add_edge("escalation", "respond")          # fixed holding template (RULE-04)
+    g.add_edge("escalation", "respond")          # holding template only (RULE-04, §9 holding_template_id)
     g.add_edge("respond", "memory_write")
     g.add_edge("memory_write", END)
 
@@ -826,22 +858,44 @@ def build_graph(checkpointer: AsyncPostgresSaver):
 ### 8.3 Routing Logic
 
 ```python
-MAX_STEPS, MAX_TOOL_CALLS, MAX_CLARIFY = 25, 15, 2
+MAX_STEPS, MAX_TOOL_CALLS, MAX_CLARIFY, MAX_REGENERATE = 25, 15, 2, 2
 CONF_THRESHOLD = {"P1": 0.85, "P2": 0.75, "P3": 0.65, "P4": 0.60}
+HARD_FLAGS = {"SECURITY_INCIDENT", "ACCOUNT_COMPROMISE", "LEGAL_THREAT", "SELF_HARM",
+              "REGULATOR", "HUMAN_REQUESTED"}
+ESCALATE_OUTPUT_FLAGS = {"CROSS_CUSTOMER_LEAK"}
+REGENERATE_OUTPUT_FLAGS = {"UNGROUNDED", "UNBACKED_COMMITMENT", "TOXIC_OUTPUT", "PII_LEAK"}
 
 def route_after_input_guard(s: SupportState) -> str:
-    hard = {"SECURITY_INCIDENT", "LEGAL_THREAT", "SELF_HARM", "REGULATOR"}
-    return "escalate" if hard & set(s.get("guardrail_flags", [])) else "continue"
+    flags = set(s.get("guardrail_flags", []))
+    if "ACCOUNT_COMPROMISE" in flags:
+        return "protect"                       # protective logout, then escalation (§8.7)
+    return "escalate" if HARD_FLAGS & flags else "continue"
 
 def route_from_supervisor(s: SupportState) -> str:
-    if s["step_count"] >= MAX_STEPS or s["tool_call_count"] >= MAX_TOOL_CALLS:
+    if s.get("step_count", 0) >= MAX_STEPS or s.get("tool_call_count", 0) >= MAX_TOOL_CALLS:
         return "escalation"
-    c = s["classification"]
+    c = s.get("classification")
     if c and c.confidence < CONF_THRESHOLD[c.severity]:
         return "escalation"
-    if s.get("clarify_rounds", 0) >= MAX_CLARIFY and s["next_node"] == "clarify":
+    nxt = s.get("next_node")
+    if nxt == "clarify" and s.get("clarify_rounds", 0) >= MAX_CLARIFY:
         return "escalation"
-    return s["next_node"]   # chosen by the supervisor's structured RouteDecision
+    return nxt or "escalation"   # chosen by the supervisor's structured RouteDecision
+
+def route_after_resolution(s: SupportState) -> str:
+    # A regenerate pass only redrafts the reply; it never proposes new actions.
+    if s.get("regenerate_count", 0) > 0 or not s["plan"].actions:
+        return "reply_only"
+    return "policy"
+
+def route_after_output_guard(s: SupportState) -> str:
+    flags = set(s.get("output_flags", []))
+    if flags & ESCALATE_OUTPUT_FLAGS:
+        return "escalate"
+    if flags & REGENERATE_OUTPUT_FLAGS:
+        # output_guard increments regenerate_count each time it flags a draft
+        return "regenerate" if s.get("regenerate_count", 0) <= MAX_REGENERATE else "escalate"
+    return "respond"
 
 def route_after_policy(s: SupportState) -> str:
     decisions = {a.policy_decision for a in s["proposed_actions"]}
@@ -849,6 +903,11 @@ def route_after_policy(s: SupportState) -> str:
     if decisions & {"require_agent", "require_supervisor"}: return "approval"
     return "execute"
 ```
+
+- `run_agent` starts every run with `step_count`, `tool_call_count`, `clarify_rounds`, `retrieval_iterations` and `regenerate_count` at 0, and `output_flags` empty, so no route reads a missing key.
+- The output guard can send a draft back at most `MAX_REGENERATE` times; after that the ticket escalates. Regeneration cannot loop and cannot re-run actions.
+- `HUMAN_REQUESTED` is set by the input guard when the customer presses the widget's "Talk to a human" button or clearly asks for a person in a message (RULE-09). It routes straight to escalation with reason `CUSTOMER_REQUEST`. An ambiguous request (for example "this bot is useless") sets `HUMAN_REQUEST_AMBIGUOUS` instead; the supervisor may then ask once whether the customer wants a person, and any yes or a second request escalates.
+- `POST /widget/sessions/{sid}/handoff` does not wait for the graph: `HandoffService` cancels the active run (if any), sets `mode = human`, creates the escalation (`CUSTOMER_REQUEST`, skills-based queue) with a handover package built from the current state, and sends `holding.human_handoff`. A run already in progress stops at its next node boundary.
 
 ### 8.4 HITL Interrupt Node
 
@@ -903,8 +962,61 @@ async def supervisor_node(state: SupportState):
         context=render_state_digest(state),      # compact JSON of what is known so far
     )
     return {"classification": cls, "next_node": route.next,
+            "effective_mode": effective_mode(state["mode"], cls, state.get("customer"),
+                                             state.get("guardrail_flags", []), tenant_autopilot(state)),
             "step_count": state.get("step_count", 0) + 1}
 ```
+
+### 8.6 Autopilot Scope and Send Check (Q3, RULE-05)
+
+A ticket's `mode` is what the tenant or agent asked for. The run uses `effective_mode`, which can only be stricter:
+
+```python
+RISK_FLAGS = HARD_FLAGS | {"PROMPT_INJECTION", "HUMAN_REQUEST_AMBIGUOUS", "TOXIC_INPUT"}
+
+def effective_mode(mode, cls, customer, flags, cfg: AutopilotConfig) -> str:
+    if mode != "autopilot":
+        return mode                                        # copilot or human stay as they are
+    if cls is None or cls.intent not in cfg.live_intents():
+        return "copilot"                                   # only intents that passed their gate
+    if cls.category in cfg.never.categories or cls.severity in cfg.never.severities:
+        return "copilot"                                   # security, legal, P1
+    if customer and customer.tier in cfg.never.tiers and cfg.vip_review:
+        return "copilot"                                   # RULE-05 (per tenant, default on)
+    if RISK_FLAGS & set(flags) or cls.risk_flags:
+        return "copilot"                                   # any risk flag
+    return "autopilot"
+```
+
+Per-tenant config, stored in `tenants.settings.autopilot` and changed only through `PUT /admin/autopilot` (audited):
+
+```yaml
+autopilot:
+  vip_review: true                       # RULE-05
+  never: { categories: [security, legal], severities: [P1], tiers: [vip, enterprise] }
+  gate: { min_eval_accuracy: 0.95, min_copilot_days: 14, min_sent_unchanged_ratio: 0.90 }
+  intents:                               # the Q3 list; nothing else can be enabled
+    password_reset:   { live: true, gate_eval_run: "ev_123", gate_passed_at: "2027-03-01" }
+    feature_question: { live: false }
+    setup_help:       { live: false }
+    order_status:     { live: false }
+    invoice_request:  { live: false }
+    duplicate_charge: { live: false, max_amount_usd: 50 }
+```
+
+- `live: true` is accepted only with an eval run that meets `gate` and 14 days of co-pilot metrics for that intent; the API checks both. Intents outside the Q3 list are rejected by the config schema.
+- The policy engine (§14.2) uses `effective_mode`, not `mode`.
+- **Send check:** `respond_node` sends to the customer only when `effective_mode == "autopilot"` (or the message is a holding template or a clarifying question in an escalation path). Otherwise it stores the reply as a draft (`GET /tickets/{id}/draft`) for an agent to send.
+
+### 8.7 Protective Action (RULE-02 exception)
+
+When the input guard flags `ACCOUNT_COMPROMISE` (for example "someone else logged into my account"), the graph runs `protective_action_node` before escalating:
+
+1. If the customer is known, it proposes `force_logout_all_sessions` for that customer only.
+2. The policy engine evaluates it like any action. The catalogue marks this action `protective: true`, so the copilot rule does not turn `auto_approve` into `require_agent`, and the default policy auto-approves it.
+3. The executor runs it (§14.3). The result goes into `action_results` and the handover package, and an audit entry is written.
+4. If the customer is unknown or the call fails, nothing is retried here; the escalation handles it.
+5. The ticket then escalates to the Security queue with `holding.account_compromise`. Every other security action (unlock, ownership change, deletion) still needs a human (RULE-02).
 
 ---
 
@@ -972,8 +1084,14 @@ class Diagnosis(BaseModel):
 
 class ProposedAction(BaseModel):
     id: str
-    action_type: str                              # must exist in action catalogue
+    action_type: str                              # must exist in action catalogue (§11.1)
     params: dict
+    amount: Decimal | None = None                 # money actions: amount in `currency`
+    currency: str | None = None                   # ISO 4217
+    # Set by the policy engine, never by the model (values from the model are discarded):
+    amount_usd: Decimal | None = None             # converted at the daily FX rate (Q2)
+    fx_rate: Decimal | None = None
+    fx_rate_date: date | None = None
     rationale: str
     evidence_refs: list[str]
     risk_level: Literal["low","medium","high","critical"] = "low"
@@ -999,7 +1117,11 @@ class EscalationDecision(BaseModel):
     risk_score: float
     queue: Literal["billing","technical_l2","security","legal","vip","general"]
     priority: Severity
-    holding_message: str
+    holding_template_id: Literal["holding.security","holding.account_compromise","holding.legal",
+                                 "holding.self_harm","holding.regulator","holding.human_handoff",
+                                 "holding.general"]
+    # The model only picks the template; respond_node renders it from message_templates with
+    # fixed variables ({ticket_number}, {eta}). No generated text reaches the customer (RULE-04).
 
 class ActionDecision(BaseModel):
     action_id: str
@@ -1097,6 +1219,9 @@ llm:
     summarize:       { model: claude-haiku-5-5,  effort: low,    max_tokens: 2048 }
     memory_extract:  { model: claude-haiku-5-5,  effort: low,    max_tokens: 2048 }
     guardrail_judge: { model: claude-haiku-5-5,  effort: low,    max_tokens: 512 }
+  regions:                           # data residency (HLD §14.4); a cell only uses its own entry
+    us: { provider: bedrock, endpoint_region: us-east-1 }      # example; overrides llm.provider in this cell
+    eu: { provider: bedrock, endpoint_region: eu-central-1 }   # required before EU/UK tenants
   thinking: adaptive
   streaming: true                    # customer-facing replies
   prompt_cache: true                 # cache stable system prompts + tool definitions
@@ -1106,7 +1231,8 @@ llm:
 
 ### 10.3 Gateway Behaviours
 
-- **PII masking:** before a request leaves the cluster, the Presidio analyser replaces emails, phones and card numbers with `<EMAIL_1>`-style tokens. The mapping is kept in memory for the request and the tokens are restored in the outbound reply.
+- **PII masking (RULE-07, always on):** before any request leaves the cluster, the Presidio analyser plus custom recognisers replace PII with `<EMAIL_1>`-style tokens: person names, email addresses, phone numbers, postal addresses, card numbers, IBAN/bank details, government IDs, dates of birth, IP addresses, and customer, account, order and invoice IDs. There is no "unmask if needed" path to the model. The mapping is kept in memory for the request only; tokens are restored after the model returns, in the customer reply or in tool and action parameters. Masking failures fail closed: the call is not sent.
+- **Providers:** only providers listed in `llm.yaml` with a signed DPA (RULE-07) may be configured; the config loader rejects others.
 - **Prompt caching:** stable content (system prompt, tool definitions, policy text) is placed first. Volatile content (ticket text, timestamps) goes last, so cache prefixes stay valid.
 - **Accounting:** each call writes an `agent_steps` row and increments `tok:{tenant}:{day}`. When the daily budget is exceeded, the tenant degrades to copilot mode.
 - **Safety stops:** responses with refusal or schema-failure stop reasons are not parsed. The node returns an error and the route goes to escalation.
@@ -1118,40 +1244,73 @@ llm:
 
 ### 11.1 MCP Servers and Tools
 
+Write tools are named after the action they perform: `action_type` in the catalogue (PRD §4.6.1) is the tool name. Every write tool takes an `idempotency_key` and returns the earlier result when it sees the same key again.
+
 | Server | Tool | Type | Input (JSON Schema summary) | Output |
 |---|---|---|---|---|
 | `crm` | `get_customer` | read | `{customer_id? , email?}` | Customer profile |
 | `crm` | `list_interactions` | read | `{customer_id, limit}` | Interactions |
+| `crm` | `schedule_callback` | **write** | `{customer_id, window_start, window_end, reason, idempotency_key}` | Callback |
 | `billing` | `list_invoices` | read | `{customer_id, since?}` | Invoices |
 | `billing` | `get_subscription` | read | `{customer_id}` | Plan/subscription |
 | `billing` | `issue_refund` | **write** | `{invoice_id, amount, currency, reason, idempotency_key}` | Refund record |
 | `billing` | `apply_credit` | **write** | `{customer_id, amount, currency, reason, idempotency_key}` | Credit record |
-| `billing` | `change_plan` | **write** | `{customer_id, new_plan, effective, idempotency_key}` | Subscription |
+| `billing` | `change_subscription_plan` | **write** | `{customer_id, new_plan, effective, idempotency_key}` | Subscription |
+| `billing` | `cancel_subscription` | **write** | `{customer_id, effective, reason, idempotency_key}` | Subscription |
 | `orders` | `list_orders` / `get_order` | read | `{customer_id}` / `{order_id}` | Orders |
 | `orders` | `create_replacement` | **write** | `{order_id, items[], idempotency_key}` | Order |
 | `orders` | `update_shipping_address` | **write** | `{order_id, address, idempotency_key}` | Order |
+| `identity` | `get_account_security` | read | `{customer_id}` | Sessions, MFA, lock state |
 | `identity` | `send_password_reset` | **write** | `{customer_id, idempotency_key}` | Status |
-| `identity` | `force_logout_all` | **write** | `{customer_id, idempotency_key}` | Status |
+| `identity` | `resend_verification_email` | **write** | `{customer_id, idempotency_key}` | Status |
+| `identity` | `force_logout_all_sessions` | **write** | `{customer_id, idempotency_key}` | Status |
+| `identity` | `unlock_account` | **write** | `{customer_id, idempotency_key}` | Status |
+| `identity` | `delete_account` | **write** | `{customer_id, verification_ref, idempotency_key}` | Deletion job |
 | `diagnostics` | `service_status` | read | `{service?}` | Status per component |
 | `diagnostics` | `account_health` | read | `{customer_id}` | Health checks |
 | `diagnostics` | `recent_errors` | read | `{customer_id, since, limit≤50}` | Error log entries (redacted) |
 | `tickets` | `search_bugs` | read | `{query, product}` | Bugs |
-| `tickets` | `create_bug` | **write** | `{title, description, severity, links[]}` | Bug ID |
+| `tickets` | `create_bug_report` | **write** | `{title, description, severity, links[], idempotency_key}` | Bug ID |
 
-### 11.2 Tool Allow-List per Agent
+The action catalogue (`config/actions.yaml`) maps each `action_type` to its tool and flags:
+
+```yaml
+issue_refund:              { server: billing,  monetary: true,  params_schema: refund.json,   policy: refund.tiered }
+force_logout_all_sessions: { server: identity, protective: true, params_schema: customer.json, policy: security.protective }
+delete_account:            { server: identity, requires_identity_verification: true, policy: privacy.delete }  # require_supervisor
+```
+
+A catalogue entry without a matching write tool, or a write tool without a catalogue entry, fails a contract test (§27).
+
+### 11.2 Tool Registry and Allow-List per Agent
+
+Agents call tools by `<namespace>.<tool>`. MCP namespaces are the servers in §11.1. The others are in-process tools in the API (`app/agents/tools/`), registered in the same registry with the same JSON Schema contract:
+
+| Namespace | Kind | Tools |
+|---|---|---|
+| `internal` | in-process | `get_ticket`, `get_policy`, `update_ticket` (classification, tags, status only) |
+| `memory` | in-process | `recall` (§13.1) |
+| `kb` | in-process | `hybrid_search`, `get_chunk`, `similar_tickets` (Qdrant `resolved_tickets`) |
+| `catalog` | in-process | `propose_action` (creates a `ProposedAction`; never executes) |
+| `templates` | in-process | `get` (reply and holding templates) |
+| `routing` | in-process | `assign_queue` |
+| `notify` | in-process | `send` (Slack/Teams/email/PagerDuty through the `notify` queue) |
 
 ```yaml
 agents:
-  supervisor:    [internal.get_policy, internal.update_ticket]
+  supervisor:    [internal.get_ticket, internal.get_policy, internal.update_ticket]
   customer:      [crm.get_customer, crm.list_interactions, billing.list_invoices,
-                  billing.get_subscription, orders.list_orders, memory.recall]
-  knowledge:     [kb.hybrid_search, kb.get_chunk, tickets_index.similar]
+                  billing.get_subscription, orders.list_orders, identity.get_account_security,
+                  memory.recall]
+  knowledge:     [kb.hybrid_search, kb.get_chunk, kb.similar_tickets]
   troubleshoot:  [diagnostics.service_status, diagnostics.account_health,
                   diagnostics.recent_errors, tickets.search_bugs]
   resolution:    [catalog.propose_action, templates.get]     # NO write tools
-  escalation:    [routing.assign_queue, notify.send]
-executor:        [billing.*, orders.*, identity.*, tickets.create_bug]  # policy engine only
+  escalation:    [routing.assign_queue, notify.send, templates.get]
+executor:        [the write tools in §11.1, resolved from the catalogue]  # policy engine only
 ```
+
+The registry refuses to start if an allow-list names a tool that no server or in-process module provides.
 
 ### 11.3 MCP Client
 
@@ -1244,10 +1403,37 @@ Confidence = `0.5 × mean(top-3 rerank scores) + 0.3 × grounded_ratio + 0.2 × 
 ### 13.2 Write (end of run; async task `memory.write`)
 
 1. Update Redis conversation; if it holds more than 20 turns, compress the oldest into the rolling summary (low-cost model).
-2. Extract facts with the LLM into `list[MemoryFactCandidate{key, value, confidence}]` using an allow-listed key set (`preferred_channel`, `preferred_language`, `os`, `device`, `plan_interest`, `recurring_issue`, `do_not_contact_hours`, ...). Sensitive categories (health, religion, etc.) are rejected.
+2. Skip steps 2–4 if the customer has `memory_opt_out` or the tenant has memory disabled. Otherwise extract facts with the LLM into `list[MemoryFactCandidate{key, value, confidence}]` using an allow-listed key set (`preferred_channel`, `preferred_language`, `os`, `device`, `plan_interest`, `recurring_issue`, `do_not_contact_hours`, ...). Sensitive categories (health, religion, etc.) are rejected.
 3. Upsert: if the key exists with a different value and the new confidence ≥ 0.7, deactivate the old version and insert `version+1`.
 4. On closure: write a `memory_episodes` row plus its vector.
-5. Erasure: `DELETE /customers/{id}/memory` → delete facts and episodes, delete Qdrant points by `customer_id` filter, purge Redis keys, write an audit record.
+5. Memory-only erasure: `DELETE /customers/{id}/memory` → delete facts and episodes, delete Qdrant points by `customer_id` filter, purge Redis keys, write an audit record. Full erasure is §13.3.
+
+### 13.3 Retention, Erasure and Access (RULE-10, BR-24, NFR-08)
+
+**Retention sweep** (`retention_sweep`, daily). For tickets closed more than `tenants.retention_months` ago (default 24), unless the tenant has `legal_hold`:
+
+| Data | Treatment |
+|---|---|
+| `messages.body`, `body_redacted` | Replaced by the redacted text with masked tokens left in place; `body` cleared |
+| Attachments (object storage) | Deleted; `messages.attachments` keeps only type and size |
+| `tickets.subject`, `ticket_summaries`, `escalations.handover` | Re-run through the PII masker; free text stored masked |
+| `customers` (no ticket left inside retention) | `email`, `name_enc`, `phone_enc`, `external_id` cleared; `anonymised_at` set |
+| `memory_facts`, `memory_episodes`, Qdrant `customer_memory` | Deleted |
+| Qdrant `resolved_tickets` | Kept (anonymised at indexing, §6.1) |
+| `agent_steps.input/output` | Deleted after 90 days (traces kept in Langfuse for 30 days) |
+| `audit_log` | Kept (append-only, holds IDs not content); retention set by compliance |
+
+**Erasure** (`POST /customers/{id}/erasure`, `process_erasure`). Creates an erasure request, completed within 30 days (NFR-08), normally within 24 h:
+
+1. Refuse if the tenant or customer is under legal hold; record why.
+2. Delete or anonymise, for that customer: messages and attachments, ticket free text, summaries, handover packages, memory (§13.2 step 5), Qdrant points in every collection filtered by `customer_id` or the customer's `ticket_id`s, Redis keys (`conv:*`, `ctx:customer:*`), Langfuse traces tagged with the customer's ID, and the `customers` row as in the retention sweep.
+3. Keep `proposed_actions`, `action_executions` and `audit_log` rows needed for financial and audit records, with PII parameters masked.
+4. Backups are not edited; they expire with the PITR window (≤ 35 days, HLD §17). A restore replays the erasure log before the system goes live.
+5. Write an audit record and notify the requester. Systems of record (CRM, billing) are out of scope; the tenant erases there.
+
+**Access export** (`GET /customers/{id}/export`): a JSON bundle of the customer profile, tickets and messages, memory facts and episodes, and actions taken, produced within 30 days and logged in the audit trail.
+
+**Consent:** long-term memory respects `customers.memory_opt_out` and a tenant-level switch; the widget shows the AI disclosure and a link to the tenant's privacy notice.
 
 ---
 
@@ -1266,13 +1452,13 @@ preconditions:
   - expr: "count_refunds(customer.id, days=30) < 3"
     on_fail: require_supervisor
 rules:                      # first match wins
-  - when: "params.amount_usd <= 50"
+  - when: "action.amount_usd <= 50"
     decision: auto_approve
     risk: low
-  - when: "params.amount_usd <= 500"
+  - when: "action.amount_usd <= 500"
     decision: require_agent
     risk: medium
-  - when: "params.amount_usd <= 1000"
+  - when: "action.amount_usd <= 1000"
     decision: require_supervisor
     approver: senior_agent    # RULE-01: senior agent or supervisor
     risk: high
@@ -1285,7 +1471,7 @@ overrides:
 approval_ttl_minutes: 240
 ```
 
-- `params.amount_usd` is the amount converted to USD at the daily exchange rate (decision Q2); the rate and its date are stored with the proposed action. A policy may add `region_overrides` with its own `rules` for a region.
+- `action.amount_usd` is `action.amount` converted to USD at the daily exchange rate (decision Q2). The policy engine sets it, with `fx_rate` and `fx_rate_date`, before evaluating; all three are stored in `proposed_actions`. `params.amount` stays in the original currency for preconditions such as the invoice balance check. A policy may add `region_overrides` with its own `rules` for a region.
 - `approver` sets the lowest role that may decide. Without it, `require_agent` means `agent` and `require_supervisor` means `supervisor`. The policy loader accepts `approver: senior_agent` only on a `require_supervisor` rule; anything else fails validation.
 - Only the amount rule above lowers the approver to `senior_agent`. A precondition or override that requires a supervisor (for example 3+ refunds in 30 days, or a `delete_account` policy) always means a supervisor, whatever the amount (§14.2).
 - A money action whose `amount_usd` is missing is denied (`AMOUNT_USD_MISSING`); it is never treated as zero.
@@ -1302,7 +1488,9 @@ def evaluate(action: ProposedAction, ctx: PolicyContext) -> PolicyResult:
     if spec is None:
         return PolicyResult("deny", "critical", "UNKNOWN_ACTION")
     validate_params(spec.params_schema, action.params)        # JSON Schema, strict
-    if spec.monetary and ctx.amount_usd is None:
+    if spec.monetary:
+        action = fx.convert(action)                            # sets amount_usd, fx_rate, fx_rate_date
+    if spec.monetary and action.amount_usd is None:
         return PolicyResult("deny", "high", "AMOUNT_USD_MISSING")
     if spec.requires_identity_verification and not ctx.customer.identity_verified:
         return PolicyResult("deny", "high", "IDENTITY_NOT_VERIFIED")
@@ -1324,8 +1512,8 @@ def evaluate(action: ProposedAction, ctx: PolicyContext) -> PolicyResult:
             decision, approver, reason = d, DEFAULT_APPROVER[d], why
         elif d == decision:
             approver = DEFAULT_APPROVER[d]                     # a supervisor-only reason wins
-    if ctx.ticket.mode == "copilot" and decision == "auto_approve":
-        decision, approver = "require_agent", "agent"          # copilot never auto-runs
+    if ctx.effective_mode != "autopilot" and decision == "auto_approve" and not spec.protective:
+        decision, approver = "require_agent", "agent"          # copilot never auto-runs (§8.6, §8.7)
     return PolicyResult(decision, risk, reason, required_role=approver)
 ```
 
@@ -1336,30 +1524,44 @@ def evaluate(action: ProposedAction, ctx: PolicyContext) -> PolicyResult:
 ### 14.3 Execution
 
 ```python
-async def execute(action: ProposedAction):
+RECLAIM_AFTER = timedelta(minutes=5)        # > 3 attempts × 15 s timeout + backoff
+
+async def execute(action_id: str) -> ActionResult:
     async with db.transaction():
-        row = await repo.lock_action(action.id)                # SELECT ... FOR UPDATE
-        if row.status in ("succeeded", "executing"):
-            return row                                         # idempotent
-        await repo.set_status(action.id, "executing")
+        row = await repo.lock_action(action_id)                # SELECT ... FOR UPDATE
+        if row.status == "succeeded":
+            return await repo.last_result(action_id)           # idempotent replay
+        stale = row.status == "executing" and row.executing_since < now() - RECLAIM_AFTER
+        if row.status != "approved" and not stale:
+            return ActionResult(action_id=action_id, action_type=row.action_type,
+                                status="skipped", error=f"status is {row.status}")
+        await repo.mark_executing(action_id, since=now())     # status='executing'
+    spec = catalogue.get(row.action_type)
+    params = {**row.final_params, "idempotency_key": row.idempotency_key}
+    error: Exception | None = None
     for attempt in range(1, 4):
         try:
-            res = await mcp.call(spec.server, spec.tool,
-                                 {**action.params, "idempotency_key": action.idempotency_key},
-                                 timeout=15)
-            await repo.record_execution(action.id, attempt, res, "succeeded")
-            await audit.log("action.executed", action, res)
-            return res
-        except RetryableError:
+            res = await mcp.call(spec.server, spec.tool, params, timeout=15)
+            exec_id = await repo.finish(action_id, "succeeded", attempt, response=res)
+            await audit.log("action.executed", row, res)
+            return ActionResult(action_id=action_id, action_type=row.action_type,
+                                status="succeeded", output=mask(res), execution_id=exec_id)
+        except RetryableError as e:
+            error = e
             await asyncio.sleep(2 ** attempt + random.random())
         except NonRetryableError as e:
+            error = e
             break
-    await repo.set_status(action.id, "failed")
-    await audit.log("action.failed", action, e)
-    raise ActionFailed(action.id)
+    await repo.finish(action_id, "failed", attempt, error=str(error))
+    await audit.log("action.failed", row, error)
+    return ActionResult(action_id=action_id, action_type=row.action_type,
+                        status="failed", error=str(error))
 ```
 
-`idempotency_key = sha256(ticket_id | action_type | canonical_json(params))`.
+- Only `approved` actions run. The policy engine sets `approved` for `auto_approve`; `ApprovalService.decide()` sets it for an approval and writes `final_params` (the approver's `edited_params`, or the proposed `params`).
+- An action left in `executing` by a crashed worker is reclaimed after 5 minutes. This is safe because every write tool honours `idempotency_key` (§11.1).
+- A failure is returned as an `ActionResult`, not raised, so the graph can tell the customer and count it as a failed resolution attempt (FR-ESC-01).
+- `idempotency_key = sha256(ticket_id | action_type | canonical_json(params))`, computed once when the action is proposed. Edits do not change it, so an action runs at most once.
 
 ---
 
@@ -1371,7 +1573,8 @@ async def execute(action: ProposedAction):
 | Malware | Input | ClamAV scan of attachments (async) | Quarantine |
 | PII detection | Input/Output | Presidio analyser + custom recognisers (card, IBAN, account IDs) | Mask in `body_redacted`; block output leakage |
 | Prompt injection | Input + retrieved content | Heuristic patterns + classifier model (e.g., a DeBERTa injection detector) + spotlighting (delimit untrusted content) | Flag `PROMPT_INJECTION`; strip; restrict to read-only tools |
-| Risk keywords | Input | Multilingual regex + classifier (legal, security, self-harm, regulator) | Hard escalation |
+| Risk keywords | Input | Multilingual regex + classifier (legal, security, self-harm, regulator); sub-flag `ACCOUNT_COMPROMISE` for suspected takeover | Hard escalation; `ACCOUNT_COMPROMISE` runs the protective action first (§8.7) |
+| Human request | Input | Widget button event, or classifier for explicit requests ("I want a person") vs ambiguous ones | `HUMAN_REQUESTED` → escalation at once; `HUMAN_REQUEST_AMBIGUOUS` → one clarifying question (RULE-09, §8.3) |
 | Toxicity | Input/Output | Classifier | Input: de-escalation template; Output: regenerate |
 | Schema validation | Agent output | Pydantic | Retry once → escalate |
 | Groundedness | Output | Claims ↔ citations check (LLM-judge with a low-cost model) | Remove unsupported claims / regenerate |
@@ -1416,18 +1619,23 @@ sequenceDiagram
 | tickets:read / reply / update | ✔ | ✔ | ✔ | – | ✔ | read | ✔ |
 | tickets:create | ✔ | ✔ | ✔ | – | ✔ | – | ✔ |
 | agent_runs:read | ✔ | ✔ | ✔ | – | ✔ | ✔ | – |
+| agent_runs:create | ✔ | ✔ | ✔ | – | ✔ | – | ✔ |
 | agent_runs:cancel | – | ✔ | ✔ | – | ✔ | – | – |
+| approvals:read | ✔ | ✔ | ✔ | – | ✔ | ✔ | – |
 | approvals:decide:medium | ✔ | ✔ | ✔ | – | – | – | – |
 | approvals:decide:high | – | ✔ (`senior_agent` requests only, ≤ USD 1,000) | ✔ | – | – | – | – |
 | escalations:read/update | ✔ | ✔ | ✔ | – | ✔ | read | – |
 | customers:read | ✔ | ✔ | ✔ | – | ✔ | ✔ | ✔ |
+| memory:read | ✔ | ✔ | ✔ | – | ✔ | ✔ | – |
 | memory:write | – | ✔ | ✔ | – | ✔ | – | – |
 | memory:erase | – | – | ✔ | – | ✔ | – | – |
+| privacy:export / privacy:erase (§13.3) | – | – | ✔ | – | ✔ | – | – |
+| feedback:create | ✔ | ✔ | ✔ | ✔ | ✔ | – | ✔ |
 | kb:read | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | – |
 | kb:manage | – | – | – | ✔ | ✔ | – | – |
 | analytics:read | – | ✔ | ✔ | ✔ | ✔ | ✔ | – |
 | evals:run/read | – | – | ✔ | ✔ | ✔ | read | – |
-| admin:* | – | – | – | – | ✔ | – | – |
+| admin:* (incl. `admin:policies`, `admin:users`, `admin:api_keys`, `admin:autopilot`, `admin:templates`) | – | – | – | – | ✔ | – | – |
 | audit:read | – | – | ✔ | – | ✔ | ✔ | – |
 
 ### 16.4 FastAPI Enforcement
@@ -1449,10 +1657,11 @@ async def decide(approval_id: UUID, body: DecisionIn,
     ensure_can_decide(p, approval.required_role, approval.action.amount_usd)
     if body.edited_params:
         # Re-run the policy on the edited params; an edit cannot need a higher approver than p.
-        result = await policy_engine.evaluate(approval.action.with_params(body.edited_params))
+        edited = approval.action.with_params(body.edited_params)
+        result = await policy_engine.evaluate(edited)          # also re-converts amount_usd
         if result.decision == "deny":
             raise Conflict(f"Edited action is denied by policy ({result.reason})")
-        ensure_can_decide(p, result.required_role, result.amount_usd)
+        ensure_can_decide(p, result.required_role, result.action.amount_usd)
     return await svc.decide(approval, body, decided_by=p.user_id)
 
 ROLE_RANK = {"agent": 0, "senior_agent": 1, "supervisor": 2}
@@ -1475,6 +1684,7 @@ def ensure_can_decide(p: Principal, required_role: str, amount_usd: Decimal | No
 
 ### 17.1 Security Middleware
 
+- Every endpoint in §7.2 names a permission that exists in §16.3; a unit test fails if one does not.
 - `TrustedHostMiddleware`, strict CORS allow-list, security headers (HSTS, CSP for the web app, X-Content-Type-Options, Referrer-Policy).
 - Request body limit of 1 MB (JSON) and 20 MB (multipart).
 - Inbound webhooks: HMAC signature check plus a ±5 min timestamp window to block replays.
@@ -1525,6 +1735,8 @@ Responses include `X-RateLimit-Limit`, `X-RateLimit-Remaining` and `Retry-After`
 | `system` | `expire_approvals()` | every 1 min | 1 | 60 s |
 | `system` | `sla_monitor()` | every 1 min | 1 | 60 s |
 | `system` | `auto_close_resolved()` | hourly | 1 | 10 min |
+| `system` | `retention_sweep()` | daily 03:00 | 1 | 2 h |
+| `system` | `process_erasure(request_id)` | erasure request | 2 | 1 h |
 
 ### 18.2 Reliability
 
@@ -1558,7 +1770,7 @@ Responses include `X-RateLimit-Limit`, `X-RateLimit-Remaining` and `Retry-After`
 }
 ```
 
-Rules: no raw message bodies at `info` level; PII fields are redacted by a processor; `debug` is disabled in prod.
+Rules: no raw message bodies at any level; PII fields are redacted by a processor using the same recognisers as the LLM gateway (§10.3); Langfuse traces receive only masked prompts and outputs; `debug` is disabled in prod.
 
 ### 20.2 Tracing
 
@@ -1717,6 +1929,7 @@ reviewed rather than done.
 | Variable | Example | Description |
 |---|---|---|
 | `APP_ENV` | `prod` | Environment name |
+| `CELL_REGION` | `us` | This deployment's residency cell (HLD §14.4); the API refuses tenants whose `region` differs |
 | `DATABASE_URL` | `postgresql+asyncpg://...` | Postgres DSN (from secret) |
 | `REDIS_URL` | `rediss://...` | Redis DSN |
 | `QDRANT_URL` / `QDRANT_API_KEY` | `https://qdrant:6333` | Vector DB |
@@ -1851,7 +2064,7 @@ jobs:
 | Level | Scope | Tools | Target |
 |---|---|---|---|
 | Unit | Services, policy engine, chunker, RRF, guardrails, routing functions | pytest, hypothesis | ≥ 80% coverage on core. Policy boundaries: USD 50.00 (auto), 50.01 and 500.00 (agent), 500.01 and 1,000.00 (senior agent), 1,000.01 (supervisor), missing `amount_usd` (deny), 3+ refunds at USD 20 (supervisor), senior-agent edit above USD 1,000 (refused) |
-| Contract | MCP tool schemas, API OpenAPI | schemathesis, pact | All endpoints/tools |
+| Contract | MCP tool schemas, API OpenAPI, action catalogue ↔ write tools, allow-lists ↔ registry, endpoint permissions ↔ RBAC | schemathesis, pact | All endpoints/tools |
 | Graph tests | LangGraph with mocked LLM (scripted structured outputs) and fake MCP | pytest-asyncio | Every route path, including interrupt/resume; resume re-runs the approval node without new rows; a 2-approval interrupt resumes once, after the second decision |
 | Integration | API + Postgres + Redis + Qdrant (testcontainers) | pytest -m integration | Critical flows; cross-tenant RLS check on every tenant table; ticket lock held through a run longer than 60 s |
 | E2E | Dashboard + widget flows | Playwright | Journeys A–E |
@@ -1871,7 +2084,8 @@ jobs:
 | BR-07 | FR-CUS-01..05 | §5.2, §8 | §11 (crm/billing/orders) |
 | BR-09 | FR-TRB-01..06 | §5.2 | §9 `Diagnosis`, §11 diagnostics |
 | BR-10..13 | FR-RES-01..07 | §8, §9 | §14 Policy & Action Engine, §8.4 HITL |
-| BR-15..17 | FR-ESC-01..07 | §5.3 | §8.3 routing, §15 guardrails, `escalations` table |
+| BR-15/16 | FR-ESC-01..07 | §5.3 | §8.3 routing, §15 guardrails, `escalations` table, `message_templates` |
+| BR-17 | FR-ESC-01 (customer asks for a human), RULE-09 | §9 | §7.2 `/widget/sessions/{sid}/handoff`, §8.3 `HUMAN_REQUESTED`, §15 |
 | BR-18/19 | FR-MEM, FR-LRN-01 | §7 | §5, §13, `ticket_summaries` |
 | BR-20/21 | FR-LRN-02..04 | §13 | §18 learn queue, §21 |
 | BR-22/23 | FR-ADM-01..05 | §12 | §16, §17, `audit_log` |

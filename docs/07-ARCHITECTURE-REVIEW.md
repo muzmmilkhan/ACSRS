@@ -6,7 +6,7 @@
 | Date | 2026-12-25 |
 | Scope | BRD v1.1, PRD v1.1, HLD v1.1, LLD v1.1, decision sheet ACSRP-DEC-001, and the files already built (`infra/compose`, `.github/workflows/ci.yml`, `apps/api/pyproject.toml`) |
 | Method | Two independent read-only reviews: (A) requirements traceability and decision consistency, (B) internal design consistency. Blockers spot-checked against the text. |
-| Verdict | **Not ready for sign-off.** 6 blockers (all fixed, see Fix log), 17 major, 6 minor findings. |
+| Verdict | **Not ready for sign-off.** 6 blockers and 17 major findings (all fixed, see Fix log); 6 minor findings open. |
 
 **Severity:** **Blocker** = would break the implementation, security or an approved rule; fix before sign-off. **Major** = fix before Phase 1 starts. **Minor** = fix when the section is next touched.
 
@@ -27,23 +27,23 @@
 
 | ID | Finding | Where | Suggested fix | Status |
 |---|---|---|---|---|
-| AR-07 | `route_after_resolution`, `route_after_approval`, `route_after_output_guard` are not defined; `regenerate → resolution` can loop forever; `s["step_count"]` raises KeyError on the first pass | LLD §8.2–8.3 | Define the three functions; add a `regenerate_count` cap; initialise state or use `.get()` | ⬜ |
-| AR-08 | Policy rules read `params.amount_usd`, but `amount_usd` is a column on `proposed_actions`, not a param; `ProposedAction` has no amount/currency | LLD §4.2, §9, §14.1 | Expose `action.amount_usd` in the policy context; add `amount`/`currency` to the schema | ⬜ |
-| AR-09 | `execute()` doesn't require status `approved`, never reclaims an action stuck in `executing`, ignores `edited_params`, and uses undefined `spec`/`e` | LLD §14.3 | Require `approved`; add a reclaim timeout; execute with edited params; fix the code | ⬜ |
-| AR-10 | `policies.id TEXT PRIMARY KEY` can't hold several versions or tenants | LLD §4.2 | `PRIMARY KEY (tenant_id, id, version)` | ⬜ |
-| AR-11 | Action names differ between the PRD catalogue and the MCP tools (`force_logout_all_sessions`/`force_logout_all`, `change_subscription_plan`/`change_plan`, `create_bug_report`/`create_bug`); 6 catalogue actions have no tool | PRD §4.6.1 vs LLD §11.1 | Align names; add the tools or mark the actions out of scope | ⬜ |
-| AR-12 | `identity` MCP server missing from the repo layout, HLD and compose; allow-list prefixes (`internal.`, `memory.`, `kb.`, …) match no server; HLD uses different tool names | LLD §2, §11.1–11.2; HLD §4, §5.2 | Add `mcp-servers/identity`; list in-process tools in a tool registry; use one set of names | ⬜ |
-| AR-13 | RBAC matrix lacks permissions used by endpoints: `approvals:read`, `agent_runs:create`, `memory:read`, `feedback:create`; `service` can't create runs | LLD §7.2 vs §16.3 | Add the rows | ⬜ |
+| AR-07 | `route_after_resolution`, `route_after_approval`, `route_after_output_guard` are not defined; `regenerate → resolution` can loop forever; `s["step_count"]` raises KeyError on the first pass | LLD §8.2–8.3 | Define the three functions; add a `regenerate_count` cap; initialise state or use `.get()` | ✅ |
+| AR-08 | Policy rules read `params.amount_usd`, but `amount_usd` is a column on `proposed_actions`, not a param; `ProposedAction` has no amount/currency | LLD §4.2, §9, §14.1 | Expose `action.amount_usd` in the policy context; add `amount`/`currency` to the schema | ✅ |
+| AR-09 | `execute()` doesn't require status `approved`, never reclaims an action stuck in `executing`, ignores `edited_params`, and uses undefined `spec`/`e` | LLD §14.3 | Require `approved`; add a reclaim timeout; execute with edited params; fix the code | ✅ |
+| AR-10 | `policies.id TEXT PRIMARY KEY` can't hold several versions or tenants | LLD §4.2 | `PRIMARY KEY (tenant_id, id, version)` | ✅ |
+| AR-11 | Action names differ between the PRD catalogue and the MCP tools (`force_logout_all_sessions`/`force_logout_all`, `change_subscription_plan`/`change_plan`, `create_bug_report`/`create_bug`); 6 catalogue actions have no tool | PRD §4.6.1 vs LLD §11.1 | Align names; add the tools or mark the actions out of scope | ✅ |
+| AR-12 | `identity` MCP server missing from the repo layout, HLD and compose; allow-list prefixes (`internal.`, `memory.`, `kb.`, …) match no server; HLD uses different tool names | LLD §2, §11.1–11.2; HLD §4, §5.2 | Add `mcp-servers/identity`; list in-process tools in a tool registry; use one set of names | ✅ |
+| AR-13 | RBAC matrix lacks permissions used by endpoints: `approvals:read`, `agent_runs:create`, `memory:read`, `feedback:create`; `service` can't create runs | LLD §7.2 vs §16.3 | Add the rows | ✅ |
 | AR-14 | Model tier conflict: HLD puts "Supervisor planning" on the frontier model; LLD routes `route` to the mid-tier model | HLD §5.4 vs LLD §10.2 | Pick one (decision needed) | ✅ |
-| AR-15 | `EscalationDecision.holding_message: str` is generated text; RULE-04 allows only fixed templates | LLD §9 | Replace with `holding_template_id` (one per risk type), rendered in `respond` | ⬜ |
-| AR-16 | The automatic protective logout (RULE-02, Journey C) can't run: hard flags go straight to escalation, and co-pilot mode turns auto-approvals into agent approvals | LLD §8.2, §14.2 | Add an exempt protective-action step on the escalation path | ⬜ |
-| AR-17 | Approved autopilot scope (Q3) and VIP review (RULE-05) have no design: nothing stops autopilot outside the 6 intents or for P1/VIP/risk-flagged tickets | LLD §8, §14 | Autopilot allow-list + entry-gate config; send check in `respond_node` | ⬜ |
-| AR-18 | First-request human transfer (RULE-09, BR-17) has no route or widget endpoint; §28 maps BR-17 wrongly | LLD §7.2, §8.3, §28 | `HUMAN_REQUESTED` hard flag; widget handoff endpoint; fix the matrix row | ⬜ |
-| AR-19 | Data residency (Q5) isn't designed: no per-tenant routing of stores or LLM inference; DR "warm standby in a secondary region" ignores the no-cross-region rule; BRD §16 says EU/US storage while the MVP is US-only | HLD §14, §17; LLD §4.2, §24; BRD §16 | Add a residency section; per-tenant store and inference routing; region-aware DR | ⬜ |
-| AR-20 | "Always mask" (RULE-07) is weaker in two places: PRD says "masked for the LLM unless needed"; LLD masks only emails, phones and cards | PRD FR-CUS-05; LLD §10.3 | "Always masked; needed fields restored after the call"; add names, addresses, account IDs | ⬜ |
+| AR-15 | `EscalationDecision.holding_message: str` is generated text; RULE-04 allows only fixed templates | LLD §9 | Replace with `holding_template_id` (one per risk type), rendered in `respond` | ✅ |
+| AR-16 | The automatic protective logout (RULE-02, Journey C) can't run: hard flags go straight to escalation, and co-pilot mode turns auto-approvals into agent approvals | LLD §8.2, §14.2 | Add an exempt protective-action step on the escalation path | ✅ |
+| AR-17 | Approved autopilot scope (Q3) and VIP review (RULE-05) have no design: nothing stops autopilot outside the 6 intents or for P1/VIP/risk-flagged tickets | LLD §8, §14 | Autopilot allow-list + entry-gate config; send check in `respond_node` | ✅ |
+| AR-18 | First-request human transfer (RULE-09, BR-17) has no route or widget endpoint; §28 maps BR-17 wrongly | LLD §7.2, §8.3, §28 | `HUMAN_REQUESTED` hard flag; widget handoff endpoint; fix the matrix row | ✅ |
+| AR-19 | Data residency (Q5) isn't designed: no per-tenant routing of stores or LLM inference; DR "warm standby in a secondary region" ignores the no-cross-region rule; BRD §16 says EU/US storage while the MVP is US-only | HLD §14, §17; LLD §4.2, §24; BRD §16 | Add a residency section; per-tenant store and inference routing; region-aware DR | ✅ |
+| AR-20 | "Always mask" (RULE-07) is weaker in two places: PRD says "masked for the LLM unless needed"; LLD masks only emails, phones and cards | PRD FR-CUS-05; LLD §10.3 | "Always masked; needed fields restored after the call"; add names, addresses, account IDs | ✅ |
 | AR-21 | Roadmap conflicts: Beta exit needs ≥ 30% autonomous resolution but autopilot starts at GA; BR-04 wants 5 languages in Phase 2, roadmaps say Phase 4 / v1.x | BRD §15, BR-04; PRD §9 | Align (decision needed) | ✅ |
 | AR-22 | Quality targets differ: classification "≥ 92%" (BRD) vs "macro-F1 ≥ 0.90" (LLD); hallucination < 2% (BRD) vs faithfulness ≥ 0.95 (NFR-10) | BRD §4, §9; PRD NFR-10; LLD §21.2 | One metric and number for each, defined the same everywhere (decision needed) | ✅ |
-| AR-23 | Retention (RULE-10) has no job; erasure (BR-24, NFR-08) covers only memory, not tickets, messages, attachments or vectors; no consent or subject-access design | LLD §13.2, §18 | Retention/anonymisation job; full data-subject erasure and access workflow | ⬜ |
+| AR-23 | Retention (RULE-10) has no job; erasure (BR-24, NFR-08) covers only memory, not tickets, messages, attachments or vectors; no consent or subject-access design | LLD §13.2, §18 | Retention/anonymisation job; full data-subject erasure and access workflow | ✅ |
 
 ## Minor
 
@@ -83,8 +83,20 @@
 | AR-14 | HLD §5.4 split into three tiers matching LLD §10.2; model-tiering bullet updated | HLD §5.3, §5.4 |
 | AR-21 | Autopilot for the Q3 intents in Phase 2 / Beta, per intent once gated; GA keeps the same intents; BR-04 languages in Phase 4 / v1.x | BRD BR-04, §15; PRD §9, §12 Q3 |
 | AR-22 | Category accuracy ≥ 92%, intent macro-F1 ≥ 0.90, P1 recall ≥ 0.98; faithfulness ≥ 0.95 claim-level before guardrails; hallucination < 2% of sent answers after guardrails | BRD BO-8, §9; PRD NFR-10; LLD §21.2 |
-
-Still open and related: AR-08 (rules read `params.amount_usd`, while the new code reads `ctx.amount_usd`; settle the name there) and AR-09 (`execute()` must run with `edited_params` and require `approved`).
+| AR-07 | Defined `route_after_resolution` and `route_after_output_guard`; `MAX_REGENERATE = 2`, and a regenerate pass only redrafts (no new actions); routes use `.get()` and `run_agent` initialises counters | LLD §8.1–8.3 |
+| AR-08 | `ProposedAction` has `amount`, `currency` and engine-set `amount_usd`/`fx_rate`/`fx_rate_date`; policy expressions use `action.amount_usd`; engine converts before evaluating | LLD §9, §14.1, §14.2, §16.4 |
+| AR-09 | `execute(action_id)` requires `approved`, runs `final_params` (approver's edit), reclaims `executing` after 5 min, returns an `ActionResult` on failure; `final_params`/`executing_since` columns | LLD §4.2, §14.3 |
+| AR-10 | `policies` keyed `(tenant_id, id, version)` with one active version per policy | LLD §4.2 |
+| AR-11 | Tool names = catalogue `action_type`; tools added for all 13 catalogue actions; `config/actions.yaml`; contract test | LLD §11.1, §27; PRD §4.6.1 |
+| AR-12 | `identity` server in repo layout and HLD; in-process tool registry for `internal`, `memory`, `kb`, `catalog`, `templates`, `routing`, `notify`; HLD tool names aligned; registry fails on unknown tools | LLD §2, §11.2; HLD §4, §5.2 |
+| AR-13 | Added `approvals:read`, `agent_runs:create`, `memory:read`, `feedback:create`, `privacy:*`; `service` can create runs and feedback; `admin:*` sub-permissions listed; test that every endpoint permission exists | LLD §7.2, §16.3, §17.1 |
+| AR-15 | `holding_template_id` replaces `holding_message`; `message_templates` table (Legal-approved, versioned, RLS) | LLD §4.2, §4.3, §8.2, §9 |
+| AR-16 | `ACCOUNT_COMPROMISE` routes to a `protect` node that runs `force_logout_all_sessions` (catalogue `protective: true`, exempt from the copilot rule), then escalates | LLD §8.2, §8.3, §8.7, §14.2, §15 |
+| AR-17 | `effective_mode` restricts autopilot to Q3 intents with a passed gate, never security/legal/P1/VIP/risk-flagged; config in tenant settings via `/admin/autopilot`; `respond_node` send check | LLD §8.1, §8.5, §8.6, §7.2 |
+| AR-18 | `HUMAN_REQUESTED` hard flag and one-question rule for ambiguous requests; `POST /widget/sessions/{sid}/handoff`; BR-17 row fixed | LLD §7.2, §8.3, §15, §28 |
+| AR-19 | Residency cells per region, tenant directory, regional LLM endpoints, same-jurisdiction DR; `tenants.region` CHECK; `CELL_REGION`; BRD §16 aligned with Q5 | HLD §14.2, §14.4, §17; LLD §4.2, §10.2, §24; BRD §16 |
+| AR-20 | Always-on masking with full PII list, fail-closed, DPA check; logs and traces masked; PRD FR-CUS-05 reworded | LLD §10.3, §20.1; PRD FR-CUS-05 |
+| AR-23 | Retention sweep, full erasure workflow, access export, consent (`memory_opt_out`), legal hold; new tasks and endpoints | LLD §4.2, §7.2, §13.2, §13.3, §16.3, §18.1 |
 
 ## Sign-off
 

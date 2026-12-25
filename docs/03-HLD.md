@@ -93,6 +93,7 @@ flowchart TB
         MCRM[CRM MCP]
         MBILL[Billing MCP]
         MOMS[Orders MCP]
+        MIDN[Identity MCP]
         MDIAG[Diagnostics MCP]
         MTKT[Ticket/Jira MCP]
     end
@@ -148,7 +149,7 @@ flowchart TB
 | **Agent Orchestrator** | Runs the multi-agent LangGraph, checkpoints, interrupts | LangGraph, LangChain core |
 | **Policy & Action Engine** | Evaluates action risk, approvals, runs actions idempotently | Python rules engine (YAML/DB policies) |
 | **Knowledge Service** | Document ingestion, chunking, embedding, hybrid search, rerank | Python, vector DB client |
-| **MCP Tool Servers** | Standardised tool access to CRM, billing, orders, diagnostics, tickets | MCP Python SDK (streamable HTTP transport) |
+| **MCP Tool Servers** | Standardised tool access to CRM, billing, orders, identity (password reset, sessions, account lock/deletion), diagnostics, tickets | MCP Python SDK (streamable HTTP transport) |
 | **LLM Gateway** | Model routing, retries, fallbacks, token accounting, caching, PII masking | Internal library (provider SDKs) |
 | **Guardrails Service** | Input/output validation, injection detection, PII, toxicity, grounding | Rule + classifier + LLM-judge |
 | **Background Workers** | Agent runs, ingestion, summaries, learning, evals | Celery/ARQ on Redis (or cloud queue adapter) |
@@ -204,12 +205,14 @@ flowchart TD
 
 | Agent | Core Reasoning | Tools (allow-list) | Output Contract |
 |---|---|---|---|
-| **Support Supervisor** | Intent/severity classification, plan, next-step routing, completion check | `get_ticket`, `get_policy`, `update_ticket` | `Classification`, `RouteDecision` |
-| **Customer Agent** | Identity resolution, context gathering, memory recall | `crm.get_customer`, `billing.list_invoices`, `orders.list_orders`, `memory.recall` | `CustomerContext` |
-| **Knowledge/RAG Agent** | Query rewriting, decomposition, source selection, self-grading, retrieving again | `kb.hybrid_search`, `tickets.similar_search`, `kb.get_chunk` | `KnowledgeResult{answer, citations, confidence}` |
-| **Troubleshooting Agent** | Hypothesis → test → evidence; runbook execution | `diag.service_status`, `diag.account_health`, `diag.recent_errors`, `jira.search_bugs` | `Diagnosis` |
-| **Resolution Agent** | Plan, action selection, response drafting | `actions.*` (proposed only), `templates.get` | `ResolutionPlan`, `CustomerReply` |
-| **Escalation Agent** | Risk scoring, queue selection, handover package | `routing.assign`, `notify.send` | `EscalationDecision`, `HandoverPackage` |
+| **Support Supervisor** | Intent/severity classification, plan, next-step routing, completion check | `internal.get_ticket`, `internal.get_policy`, `internal.update_ticket` | `Classification`, `RouteDecision` |
+| **Customer Agent** | Identity resolution, context gathering, memory recall | `crm.get_customer`, `crm.list_interactions`, `billing.list_invoices`, `billing.get_subscription`, `orders.list_orders`, `identity.get_account_security`, `memory.recall` | `CustomerContext` |
+| **Knowledge/RAG Agent** | Query rewriting, decomposition, source selection, self-grading, retrieving again | `kb.hybrid_search`, `kb.get_chunk`, `kb.similar_tickets` | `KnowledgeResult{answer, citations, confidence}` |
+| **Troubleshooting Agent** | Hypothesis → test → evidence; runbook execution | `diagnostics.service_status`, `diagnostics.account_health`, `diagnostics.recent_errors`, `tickets.search_bugs` | `Diagnosis` |
+| **Resolution Agent** | Plan, action selection, response drafting | `catalog.propose_action` (proposes only), `templates.get` | `ResolutionPlan`, `CustomerReply` |
+| **Escalation Agent** | Risk scoring, queue selection, handover package | `routing.assign_queue`, `notify.send`, `templates.get` | `EscalationDecision`, `HandoverPackage` |
+
+Tool names match LLD §11. MCP namespaces (`crm`, `billing`, `orders`, `identity`, `diagnostics`, `tickets`) are separate servers; `internal`, `memory`, `kb`, `catalog`, `templates`, `routing` and `notify` are in-process tools in the same registry (LLD §11.2).
 
 ### 5.3 Control Rules
 
@@ -474,11 +477,23 @@ flowchart TB
 | Local | Developer | Docker Compose (all services + Qdrant + Postgres + Redis) |
 | Dev | Integration | Shared cluster, synthetic data |
 | Staging | Pre-prod, evals, load tests | Production-like, anonymised data |
-| Prod | Live | Multi-AZ, autoscaling, backups, DR region |
+| Prod | Live | Multi-AZ, autoscaling, backups, DR region in the same jurisdiction (§14.4) |
 
 ### 14.3 CI/CD
 
 GitHub Actions (or the cloud-native equivalent) runs: lint → type check → unit tests → build images → scan → sign → push to registry → eval gate → Helm deploy to dev → integration tests → manual approval → staging → prod (canary or blue/green). Infrastructure is managed with **Terraform**, using separate modules per cloud and a shared module interface.
+
+### 14.4 Data Residency (decision Q5)
+
+Each tenant has a home region (`tenants.region`: `us` or `eu`). A region is a **cell**: a full copy of the runtime in §14.1 (Kubernetes, Postgres, Redis, Qdrant, object storage, embeddings and reranker, MCP servers, observability). Cells share code and Terraform modules, not data.
+
+| Concern | Rule |
+|---|---|
+| Placement | A tenant is created in one cell and its data never leaves it: tickets, messages, attachments, vectors, memory, traces, logs, backups. |
+| Routing | A small global tenant directory maps tenant (from the API key, SSO issuer or widget site key) to its cell; requests are redirected to the cell's endpoint. The directory holds no customer data. |
+| LLM inference | The LLM gateway uses the provider endpoint configured for the cell's region (LLD §10.2 `regions`), for example a US region for `us` and an EU region for `eu`. A cell never calls a model endpoint in another jurisdiction, including for fallbacks. If a model is not offered in the region, the task uses the next model in that region's list. |
+| DR | The standby region is in the same jurisdiction (§17). |
+| Phasing | MVP and Beta run one `us` cell with synthetic or non-EU data only. The `eu` cell must be live, with a DPA for its LLM provider (RULE-07), before any EU/UK tenant is onboarded. |
 
 ---
 
@@ -535,7 +550,7 @@ GitHub Actions (or the cloud-native equivalent) runs: lint → type check → un
 |---|---|
 | HA | Multi-AZ Kubernetes node pools, Multi-AZ Postgres, Redis with replica, Qdrant 3-node cluster |
 | Backups | Postgres PITR (7–35 days); daily vector DB snapshots to object storage; object storage versioning |
-| DR | Warm standby in a secondary region; RPO 15 min, RTO 1 h; runbooks tested every quarter |
+| DR | Warm standby in a secondary region **in the same jurisdiction** as the cell (for example US-East → US-West, EU-Central → EU-West; §14.4); backups and replicas never cross it; RPO 15 min, RTO 1 h; runbooks tested every quarter |
 | Degradation | LLM outage → fallback model → "human queue" mode; vector DB outage → keyword-only search; MCP outage → read-only answers + escalation |
 
 ---

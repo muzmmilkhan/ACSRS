@@ -22,7 +22,7 @@
 | 0.1 | 2026-12-20 | Product Team | Initial draft |
 | 1.0 | 2026-12-25 | Product Team | Baseline for stakeholder review |
 | 1.1 | 2026-12-25 | Product Team | Applied Phase 0 decisions (ACSRP-DEC-001): RULE-01, -02, -03, -04, -05, -07, -09 updated |
-| 1.2 | 2026-12-25 | Product Team | Architecture review decisions (ACSRP-REV-001): BR-04 languages moved to Phase 4; autopilot for approved intents in Phase 2; quality metrics defined (BO-8, §9) |
+| 1.2 | 2026-12-25 | Product Team | Architecture review decisions (ACSRP-REV-001): BR-04 languages moved to Phase 4; autopilot for approved intents in Phase 2; quality metrics defined (BO-8, §9); data residency wording aligned with Q5 (§16) |
 
 ### 1.2 Approvals
 
@@ -332,7 +332,7 @@ Priority: **M** = Must, **S** = Should, **C** = Could (MoSCoW).
 - **Explainability:** Every AI decision stores its rationale, sources and tool-call trace.
 - **Fairness:** Escalation and prioritisation must not use protected attributes.
 - **Data rights:** Supports data subject access, rectification and erasure requests.
-- **Data residency:** Data is stored in the customer's region (EU/US) as configured.
+- **Data residency:** Each tenant's data, and the LLM inference on it, stays in the tenant's home region. The MVP and Beta run in a single US region (synthetic or non-EU data only); an EU region goes live before any EU/UK customer is onboarded (decision Q5).
 
 ---
 

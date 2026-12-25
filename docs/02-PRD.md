@@ -172,7 +172,7 @@ Priority: **P0** = MVP must-have, **P1** = GA, **P2** = later.
 | FR-CUS-02 | Retrieve the profile, plan/subscription, orders, invoices and payment status through tools/MCP. | P0 |
 | FR-CUS-03 | Retrieve interaction history and open tickets. | P0 |
 | FR-CUS-04 | Load long-term customer memory (preferences, recurring issues, past resolutions, VIP flag). | P0 |
-| FR-CUS-05 | Return a structured `CustomerContext` object; PII fields are masked for the LLM unless needed. | P0 |
+| FR-CUS-05 | Return a structured `CustomerContext` object. PII is always masked before it reaches the LLM (RULE-07); the needed values are restored only after the model returns, in the reply or action parameters. | P0 |
 
 ### 4.5 Troubleshooting Agent (FR-TRB)
 
@@ -207,7 +207,7 @@ Priority: **P0** = MVP must-have, **P1** = GA, **P2** = later.
 | `apply_credit(amount)` | Billing | Same as refund |
 | `change_subscription_plan` | Billing | Agent |
 | `cancel_subscription` | Billing | Agent (retention offer first) |
-| `resend_order` / `create_replacement` | Orders | ≤$100 Auto; else Agent |
+| `create_replacement` (resend or replace items) | Orders | ≤$100 Auto; else Agent |
 | `update_shipping_address` | Orders | Auto if order not shipped |
 | `force_logout_all_sessions` | Security | Auto (protective) |
 | `unlock_account` | Security | Agent |
