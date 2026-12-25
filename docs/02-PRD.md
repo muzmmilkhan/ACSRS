@@ -194,7 +194,7 @@ Priority: **P0** = MVP must-have, **P1** = GA, **P2** = later.
 | FR-RES-03 | Evaluate every action against the policy engine → `auto_approve`, `require_agent`, `require_supervisor` or `deny`. | P0 |
 | FR-RES-04 | Run approved actions idempotently (idempotency key per action) with retries and compensation where possible. | P1 |
 | FR-RES-05 | Draft the customer response in brand tone, grounded in evidence, with no unsupported promises. | P0 |
-| FR-RES-06 | Support "co-pilot mode" (drafts only, agent sends) and "autopilot mode" (AI sends) per channel/category. Autopilot is limited to the intents approved in §12 Q3. | P0 |
+| FR-RES-06 | Support "co-pilot mode" (drafts only, agent sends) and "autopilot mode" (AI sends). Autopilot is enabled per intent, only for the intents approved in §12 Q3 once each passes its entry gate, and can optionally be restricted to some channels. | P0 |
 | FR-RES-07 | Confirm the outcome with the customer and close the ticket after confirmation or a timeout (e.g., 48 h). | P1 |
 
 #### 4.6.1 Action Catalogue (initial)
@@ -353,10 +353,10 @@ Priority: **P0** = MVP must-have, **P1** = GA, **P2** = later.
 
 | Release | Contents |
 |---|---|
-| **MVP (v0.1)** | Chat + email + API intake; classification; hybrid RAG + rerank over docs & tickets; Customer Agent (read-only); summaries; co-pilot drafts; rule-based escalation; dashboard (Inbox, Workspace, Trace, Admin basics); auth + RBAC; Docker Compose |
-| **Beta (v0.5)** | Troubleshooting Agent; Resolution Agent with action catalogue + HITL approvals; long-term memory; guardrails v2; eval harness; observability; Kubernetes deployment on the primary cloud; autopilot for the approved intents (§12 Q3), switched on per intent once it passes its entry gate |
-| **GA (v1.0)** | Autopilot generally available for the approved intents (no new intents without a decision); learning loop; KB gap reports; analytics; multi-cloud deployments (AWS, Azure, GCP); load and pen testing |
-| **v1.x** | Multilingual (5 additional languages, BR-04); voice; proactive support; advanced routing; per-tenant model tuning |
+| **MVP (v0.1)** | Chat + email + API intake; classification; hybrid RAG + rerank over docs & tickets; Customer Agent (read-only); summaries; co-pilot drafts; rule-based escalation; dashboard (Inbox, Workspace, Trace, Admin basics); auth + RBAC; eval harness v1 + CI eval gate (classification, RAG); tracing (OpenTelemetry, Langfuse); Docker Compose |
+| **Beta (v0.5)** | Troubleshooting Agent; Resolution Agent with action catalogue + HITL approvals; long-term memory; guardrails v2; learning loop (feedback, resolved-ticket indexing, KB mining with review); eval harness v2 (e2e scenarios, red-team, action correctness); Kubernetes deployment on the primary cloud; autopilot for the approved intents (§12 Q3), switched on per intent once it passes its entry gate |
+| **GA (v1.0)** | Autopilot generally available for the approved intents (no new intents without a decision); analytics; dashboards and alerts; multi-cloud deployments (AWS, Azure, GCP); load and pen testing |
+| **v1.x** | Multilingual (5 additional languages, BR-04); KB gap reports; voice; proactive support; advanced routing; per-tenant model tuning |
 
 ---
 

@@ -6,7 +6,7 @@
 | Date | 2026-12-25 |
 | Scope | BRD v1.1, PRD v1.1, HLD v1.1, LLD v1.1, decision sheet ACSRP-DEC-001, and the files already built (`infra/compose`, `.github/workflows/ci.yml`, `apps/api/pyproject.toml`) |
 | Method | Two independent read-only reviews: (A) requirements traceability and decision consistency, (B) internal design consistency. Blockers spot-checked against the text. |
-| Verdict | **Not ready for sign-off.** All 29 findings fixed (see Fix log). Verification pass: 2 new blockers and 14 major findings fixed; 8 minor open. |
+| Verdict | **Not ready for sign-off.** All 29 findings fixed (see Fix log). Verification pass: all 24 findings (2 blockers, 14 major, 8 minor) fixed. Ready for sign-off. |
 
 **Severity:** **Blocker** = would break the implementation, security or an approved rule; fix before sign-off. **Major** = fix before Phase 1 starts. **Minor** = fix when the section is next touched.
 
@@ -106,7 +106,7 @@
 
 ## Verification pass (2026-12-25)
 
-Two independent reviewers ran on the fixed docs: (A) cross-document consistency, which found no blockers, and (B) LLD design. Their findings were checked against the text. Blockers and majors are fixed; minors are open.
+Two independent reviewers ran on the fixed docs: (A) cross-document consistency, which found no blockers, and (B) LLD design. Their findings were checked against the text. All findings are fixed.
 
 | ID | Sev | Finding | Where | Suggested fix | Status |
 |---|---|---|---|---|---|
@@ -126,16 +126,18 @@ Two independent reviewers ran on the fixed docs: (A) cross-document consistency,
 | VR-14 | Major | `idem:http:{key}` is not tenant-scoped | LLD §5 | `idem:http:{tenant}:{principal}:{sha256(key)}` + request hash | ✅ |
 | VR-15 | Major | LangGraph checkpoint tables are outside RLS, retention and erasure | LLD §4.4, §13.3 | Prune/delete threads on retention, erasure, closure; tenant-checked access | ✅ |
 | VR-16 | Major | `notify.send` lets the escalation LLM pick external recipients | LLD §11.2 | Internal channels only; recipient from queue config | ✅ |
-| VR-17 | Minor | Roadmap drift: learning loop (PRD GA vs Phase 2), KB gap report (PRD GA vs P4-02), eval harness/tracing (PRD Beta vs P1-40/41) | PRD §9; tracker | Align PRD §9 with the tracker | ⬜ |
-| VR-18 | Minor | Autopilot "per channel/category" in FR-RES-06 and P2-11 vs per intent in Q3 and LLD | PRD FR-RES-06; tracker P2-11 | "Per intent (Q3), optionally by channel" | ⬜ |
-| VR-19 | Minor | `MemoryRecall.open_tickets` in §13.1 but not in §9 | LLD §9, §13.1 | Drop it (already in `CustomerContext`) | ⬜ |
-| VR-20 | Minor | §16.4 re-evaluation misses `ctx`, `required_role=None` KeyError, re-evaluated fields not saved | LLD §16.4 | Pass `ctx`; treat None as `agent`; save fields | ⬜ |
-| VR-21 | Minor | `policies.active_for` may return None | LLD §14.2 | Deny `NO_ACTIVE_POLICY` | ⬜ |
-| VR-22 | Minor | Erasure can't find ticket-mined KB content (`kb_docs` has no ticket ids) | LLD §6.1, §13.3 | Add `source_ticket_ids` payload | ⬜ |
-| VR-23 | Minor | Audit hash chain forks under concurrent writers | LLD §4.2 | Serialise per tenant | ⬜ |
-| VR-24 | Minor | `Decimal` and `date` not imported in `outputs.py` | LLD §9 | Add imports | ⬜ |
+| VR-17 | Minor | Roadmap drift: learning loop (PRD GA vs Phase 2), KB gap report (PRD GA vs P4-02), eval harness/tracing (PRD Beta vs P1-40/41) | PRD §9; tracker | Align PRD §9 with the tracker | ✅ |
+| VR-18 | Minor | Autopilot "per channel/category" in FR-RES-06 and P2-11 vs per intent in Q3 and LLD | PRD FR-RES-06; tracker P2-11 | "Per intent (Q3), optionally by channel" | ✅ |
+| VR-19 | Minor | `MemoryRecall.open_tickets` in §13.1 but not in §9 | LLD §9, §13.1 | Drop it (already in `CustomerContext`) | ✅ |
+| VR-20 | Minor | §16.4 re-evaluation misses `ctx`, `required_role=None` KeyError, re-evaluated fields not saved | LLD §16.4 | Pass `ctx`; treat None as `agent`; save fields | ✅ |
+| VR-21 | Minor | `policies.active_for` may return None | LLD §14.2 | Deny `NO_ACTIVE_POLICY` | ✅ |
+| VR-22 | Minor | Erasure can't find ticket-mined KB content (`kb_docs` has no ticket ids) | LLD §6.1, §13.3 | Add `source_ticket_ids` payload | ✅ |
+| VR-23 | Minor | Audit hash chain forks under concurrent writers | LLD §4.2 | Serialise per tenant | ✅ |
+| VR-24 | Minor | `Decimal` and `date` not imported in `outputs.py` | LLD §9 | Add imports | ✅ |
 
 How the majors were fixed (LLD unless noted): VR-03 `THREAT` flag, detector category, `holding.threat`, PRD FR-ESC-01 (§8.3, §9, §15). VR-04 policy node sets `final_params` with `approved` (§14.3). VR-05 deterministic action ids; key = `sha256(tenant | action id)` (§14.3). VR-06 deny cancels the plan; auto-approved actions run with approved ones after the interrupt; `cancelled` status (§4.2, §8.3, §8.4). VR-07 `outbox` table and relay (§4.2, §8.4, §18.2). VR-08 409 unless pending, unexpired, run interrupted (§8.4). VR-09 messages consumed by the supervisor, follow-up run via outbox, held while interrupted (§4.2, §18.2). VR-10 `PER_RUN_RESET` and `add_or_reset` reducer (§8.1, §8.3). VR-11 escalation sets `mode = human` and sticky `tickets.risk_flags` (§4.2, §8.6). VR-12 catalogue `subjects`, `SUBJECT_MISMATCH`, `billing.get_invoice` (§11.1, §14.2). VR-13 `eval_writer` policy, no `BYPASSRLS` (§4.3). VR-14 tenant- and caller-scoped idempotency key with request hash (§5). VR-15 checkpoint access by worker role only, deletion on retention/erasure/closure (§4.4, §13.3). VR-16 `notify.send` takes a queue, not recipients or text (§11.2).
+
+Minors: VR-17 PRD §9 matches the tracker (eval harness v1 and tracing in MVP; learning loop and eval v2 in Beta; dashboards in GA; KB gap reports in v1.x). VR-18 FR-RES-06, P2-11 and LLD §8.6 scope autopilot per intent with an optional `channels` list. VR-19 `MemoryRecall` has no `open_tickets`. VR-20 §16.4 passes `ctx`, treats `None` as `agent`, saves re-evaluated fields; `evaluate` is `async` and returns the converted action. VR-21 `NO_ACTIVE_POLICY` deny. VR-22 `source_ticket_ids` in `kb_docs` and erasure. VR-23 per-tenant `chain_seq` under an advisory lock. VR-24 imports.
 
 Also fixed with VR-02: the protective action (§8.7) uses `customer_id` from the ticket, since it runs before the `customer` node.
 

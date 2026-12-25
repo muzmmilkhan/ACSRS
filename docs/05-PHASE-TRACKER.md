@@ -167,7 +167,7 @@
 | P2-08 | Customer identity verification (OTP / signed host JWT) | LLD §16.2 | BE | W14 | P1-11 | ⬜ |
 | P2-09 | Troubleshooting agent + diagnostics MCP server | FR-TRB-01..06 | AI | W15 | P1-25 | ⬜ |
 | P2-10 | Clarify node with round limits | LLD §8.3, FR-TRB-04 | AI | W14 | P1-25 | ⬜ |
-| P2-11 | Autopilot mode per category/channel | FR-RES-06 | AI / BE | W17 | P2-06 | ⬜ |
+| P2-11 | Autopilot mode per intent (Q3 list, entry gate), optionally restricted by channel | FR-RES-06, LLD §8.6 | AI / BE | W17 | P2-06 | ⬜ |
 | P2-12 | Long-term memory: fact extraction, episodes, recall, versioning | LLD §13, FR-MEM-02..04 | AI | W16 | P1-31 | ⬜ |
 | P2-13 | Customer 360 page with memory editor + GDPR erasure | FR-UI-07, FR-MEM-05 | FE / BE | W17 | P2-12 | ⬜ |
 | P2-14 | Guardrails v2: groundedness, commitment check, cross-customer leakage, toxicity | LLD §15, RULE-06 | AI | W17 | P1-17 | ⬜ |

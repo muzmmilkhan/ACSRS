@@ -499,11 +499,15 @@ CREATE TABLE audit_log (
   ip          INET,
   trace_id    TEXT,
   prev_hash   TEXT,
+  chain_seq   BIGINT NOT NULL,               -- position in the tenant's chain
   hash        TEXT NOT NULL,                 -- sha256(prev_hash || canonical_json(row))
   created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
   PRIMARY KEY (id, created_at)
 ) PARTITION BY RANGE (created_at);
 -- REVOKE UPDATE, DELETE ON audit_log FROM app_role;
+-- One chain per tenant. Writers take pg_advisory_xact_lock(hashtext('audit:' || tenant_id)), read the
+-- tenant's last (chain_seq, hash), and insert chain_seq + 1, so concurrent writers cannot fork the chain.
+CREATE UNIQUE INDEX ux_audit_chain ON audit_log (tenant_id, chain_seq, created_at);
 
 CREATE TABLE policies (
   tenant_id   UUID NOT NULL REFERENCES tenants(id),
@@ -640,6 +644,7 @@ The checkpoint tables have no `tenant_id`, so RLS cannot protect them. They are 
     "product": "keyword", "version": "keyword", "language": "keyword",
     "visibility": "keyword", "doc_type": "keyword",
     "title": "text", "heading_path": "keyword", "url": "keyword",
+    "source_ticket_ids": "keyword",
     "updated_at": "datetime", "status": "keyword"
   }
 }
@@ -1015,7 +1020,8 @@ async def supervisor_node(state: SupportState):
     return {"classification": cls, "next_node": route.next,
             "effective_mode": effective_mode(state["mode"], cls, state.get("customer_tier"),
                                              state.get("guardrail_flags", []), tenant_autopilot(state),
-                                             state["ticket_status"], state.get("ticket_risk_flags", [])),
+                                             state["ticket_status"], state.get("ticket_risk_flags", []),
+                                             state["channel"]),
             "step_count": state.get("step_count", 0) + 1}
 ```
 
@@ -1027,12 +1033,12 @@ A ticket's `mode` is what the tenant or agent asked for. The run uses `effective
 RISK_FLAGS = HARD_FLAGS | {"PROMPT_INJECTION", "HUMAN_REQUEST_AMBIGUOUS", "TOXIC_INPUT"}
 
 def effective_mode(mode, cls, customer_tier, flags, cfg: AutopilotConfig,
-                   ticket_status: str, ticket_risk_flags: list[str]) -> str:
+                   ticket_status: str, ticket_risk_flags: list[str], channel: str) -> str:
     if mode != "autopilot":
         return mode                                        # copilot or human stay as they are
     if ticket_status in ("escalated", "human_handling") or ticket_risk_flags:
         return "copilot"                                   # once escalated or risk-flagged, never autonomous
-    if cls is None or cls.intent not in cfg.live_intents():
+    if cls is None or cls.intent not in cfg.live_intents() or channel not in cfg.channels:
         return "copilot"                                   # only intents that passed their gate
     if cls.category in cfg.never.categories or cls.severity in cfg.never.severities:
         return "copilot"                                   # security, legal, P1
@@ -1059,6 +1065,7 @@ autopilot:
     order_status:     { live: false }
     invoice_request:  { live: false }
     duplicate_charge: { live: false, max_amount_usd: 50 }
+  channels: [chat, email, api, app]      # optional restriction; a ticket on another channel runs in copilot
 ```
 
 - `live: true` is accepted only with an eval run that meets `gate` and 14 days of co-pilot metrics for that intent; the API checks both. Intents outside the Q3 list are rejected by the config schema.
@@ -1083,6 +1090,8 @@ When the input guard flags `ACCOUNT_COMPROMISE` (for example "someone else logge
 
 ```python
 # app/agents/outputs.py
+from datetime import date
+from decimal import Decimal
 from pydantic import BaseModel, Field
 from typing import Literal
 
@@ -1461,7 +1470,7 @@ Confidence = `0.5 × mean(top-3 rerank scores) + 0.3 × grounded_ratio + 0.2 × 
 1. Load `conv:{ticket_id}:msgs` and `summary` from Redis (fall back to Postgres messages on a miss).
 2. Load the active `memory_facts` for the customer (≤ 30 facts, most recent first).
 3. Search `customer_memory` vectors with the current issue text → top-3 episodes.
-4. Produce `MemoryRecall{facts, episodes, open_tickets}` and inject it as a compact block in the agents' context.
+4. Produce `MemoryRecall{facts, episodes}` (open tickets are in `CustomerContext.open_tickets`) and inject it as a compact block in the agents' context.
 
 ### 13.2 Write (end of run; async task `memory.write`)
 
@@ -1490,7 +1499,7 @@ Confidence = `0.5 × mean(top-3 rerank scores) + 0.3 × grounded_ratio + 0.2 × 
 **Erasure** (`POST /customers/{id}/erasure`, `process_erasure`). Creates an erasure request, completed within 30 days (NFR-08), normally within 24 h:
 
 1. Refuse if the tenant or customer is under legal hold; record why.
-2. Delete or anonymise, for that customer: messages and attachments, ticket free text, summaries, handover packages, memory (§13.2 step 5), Qdrant points in every collection filtered by `customer_id` or the customer's `ticket_id`s, Redis keys (`conv:*`, `ctx:customer:*`), the LangGraph checkpoint threads of the customer's tickets, Langfuse traces tagged with the customer's ID, and the `customers` row as in the retention sweep.
+2. Delete or anonymise, for that customer: messages and attachments, ticket free text, summaries, handover packages, memory (§13.2 step 5), Qdrant points in every collection filtered by `customer_id`, the customer's `ticket_id`s, or `source_ticket_ids` in `kb_docs` (AI-drafted articles mined from their tickets are re-reviewed or removed), Redis keys (`conv:*`, `ctx:customer:*`), the LangGraph checkpoint threads of the customer's tickets, Langfuse traces tagged with the customer's ID, and the `customers` row as in the retention sweep.
 3. Keep `proposed_actions`, `action_executions` and `audit_log` rows needed for financial and audit records, with PII parameters masked.
 4. Backups are not edited; they expire with the PITR window (≤ 35 days, HLD §17). A restore replays the erasure log before the system goes live.
 5. Write an audit record and notify the requester. Systems of record (CRM, billing) are out of scope; the tenant erases there.
@@ -1547,7 +1556,7 @@ Expressions are evaluated with a sandboxed evaluator (`simpleeval` with a whitel
 ```python
 DEFAULT_APPROVER = {"require_agent": "agent", "require_supervisor": "supervisor"}
 
-def evaluate(action: ProposedAction, ctx: PolicyContext) -> PolicyResult:
+async def evaluate(action: ProposedAction, ctx: PolicyContext) -> PolicyResult:
     spec = catalogue.get(action.action_type)
     if spec is None:
         return PolicyResult("deny", "critical", "UNKNOWN_ACTION")
@@ -1561,6 +1570,8 @@ def evaluate(action: ProposedAction, ctx: PolicyContext) -> PolicyResult:
     if not await subjects.belong_to(action.params, spec.subjects, ctx.ticket.customer_id):
         return PolicyResult("deny", "critical", "SUBJECT_MISMATCH")   # target is another customer's
     policy = policies.active_for(action.action_type, ctx.tenant_id)
+    if policy is None:
+        return PolicyResult("deny", "high", "NO_ACTIVE_POLICY")             # fail closed
 
     rule = first_match(policy.rules, ctx, action)
     decision, risk, reason = rule.decision, rule.risk, policy.id
@@ -1580,13 +1591,13 @@ def evaluate(action: ProposedAction, ctx: PolicyContext) -> PolicyResult:
             approver = DEFAULT_APPROVER[d]                     # a supervisor-only reason wins
     if ctx.effective_mode != "autopilot" and decision == "auto_approve" and not spec.protective:
         decision, approver = "require_agent", "agent"          # copilot never auto-runs (§8.6, §8.7)
-    return PolicyResult(decision, risk, reason, required_role=approver)
+    return PolicyResult(decision, risk, reason, required_role=approver, action=action)
 ```
 
 - Decision ordering: `auto_approve < require_agent < require_supervisor < deny`. Role ordering: `agent < senior_agent < supervisor`.
 - **Subject binding.** Each catalogue entry lists its target parameters (`subjects`, §11.1). The engine resolves each one through a read tool (for example `billing.get_invoice` for `invoice_id`) and denies the action unless it belongs to the ticket's customer. The same check runs on `edited_params`, because §16.4 re-evaluates edits.
 - Every check runs. A failed precondition no longer returns early, so it cannot skip the identity check or the copilot rule.
-- `PolicyResult.required_role` is copied to `ProposedAction.required_role` and to `approval_requests.required_role`.
+- `PolicyResult.action` is the action after FX conversion (with `amount_usd`, `fx_rate`, `fx_rate_date`). `PolicyResult.required_role` is `None` only for `auto_approve` and `deny`. It is copied to `ProposedAction.required_role` and to `approval_requests.required_role`.
 
 ### 14.3 Execution
 
@@ -1726,10 +1737,14 @@ async def decide(approval_id: UUID, body: DecisionIn,
     if body.edited_params:
         # Re-run the policy on the edited params; an edit cannot need a higher approver than p.
         edited = approval.action.with_params(body.edited_params)
-        result = await policy_engine.evaluate(edited)          # also re-converts amount_usd
+        ctx = await policy_context.for_ticket(approval.action.ticket_id)   # same context as §14.2
+        result = await policy_engine.evaluate(edited, ctx)     # also re-converts amount_usd
         if result.decision == "deny":
             raise Conflict(f"Edited action is denied by policy ({result.reason})")
-        ensure_can_decide(p, result.required_role, result.action.amount_usd)
+        # An edit can only keep or lower the bar; it is still a human approval, so
+        # auto_approve (required_role None) counts as "agent".
+        ensure_can_decide(p, result.required_role or "agent", result.action.amount_usd)
+        body = body.with_reevaluation(result)   # decide() saves amount_usd, fx_rate, fx_rate_date, required_role
     return await svc.decide(approval, body, decided_by=p.user_id)
 
 ROLE_RANK = {"agent": 0, "senior_agent": 1, "supervisor": 2}
