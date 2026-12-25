@@ -28,12 +28,12 @@
 
 | Phase | Name | Weeks | Tasks | Done | Progress | Status |
 |---|---|---|---|---|---|---|
-| 0 | Discovery & Foundations | W1–W2 | 11 | 3 | 27% | 🟨 |
+| 0 | Discovery & Foundations | W1–W2 | 11 | 4 | 36% | 🟨 |
 | 1 | MVP – Co-pilot | W3–W12 | 43 | 0 | 0% | ⬜ |
 | 2 | Autonomous Tier-1 | W13–W20 | 21 | 0 | 0% | ⬜ |
 | 3 | GA & Multi-Cloud | W21–W24 | 16 | 0 | 0% | ⬜ |
 | 4 | Optimise | W25+ | 7 | 0 | 0% | ⬜ |
-| **Total** | | | **98** | **3** | **3%** | |
+| **Total** | | | **98** | **4** | **4%** | |
 
 ### Milestones
 
@@ -61,7 +61,7 @@
 | P0-06 | `git init`, monorepo scaffold, branch protection, CODEOWNERS | LLD §2 | PLAT | W1 | – | ✅ |
 | P0-07 | CI skeleton: ruff, mypy, pytest, eslint, tsc, vitest | LLD §25.5 | PLAT | W2 | P0-06 | ✅ |
 | P0-08 | Docker Compose local stack (Postgres, Redis, Qdrant, OTel, Langfuse) | LLD §25.2 | PLAT | W2 | P0-06 | ✅ |
-| P0-09 | Fill in the CLAUDE.md **Commands** section (build, test, lint, local stack) | CLAUDE.md | PLAT | W2 | P0-07, P0-08 | ⬜ |
+| P0-09 | Fill in the CLAUDE.md **Commands** section (build, test, lint, local stack) | CLAUDE.md | PLAT | W2 | P0-07, P0-08 | ✅ |
 | P0-10 | Gold eval datasets v0: 200 classification items, 50 RAG Q&A items | LLD §21.1 | AI / QA | W2 | P0-03 | ⬜ |
 | P0-11 | Security & privacy kickoff: DPA with LLM provider, data classification, threat model | BRD §16, NFR-07/08 | SEC | W2 | – | ⬜ |
 

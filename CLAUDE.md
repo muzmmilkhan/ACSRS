@@ -1,7 +1,7 @@
 # ACSRP – Autonomous Customer Support & Resolution Platform
 
 A multi-agent AI support platform that does Understand → Investigate → Retrieve → Decide → Act → Escalate → Remember.
-Right now the repo holds **only design documents**. No code exists yet.
+Status: Phase 0. The repo holds the design documents, the monorepo scaffold (LLD §2), CI and the local Docker stack. Application code starts in Phase 1 (see the tracker).
 
 ## Docs map
 
@@ -26,11 +26,28 @@ The docs are long. Grep for `^## ` headings and requirement IDs (`BR-`, `FR-`, `
 
 ## Commands
 
-None yet (docs-only repo). Once code lands, add the exact commands here:
-- Build: `TBD`
-- Test: `TBD` (pytest / vitest / Playwright – LLD §27)
-- Lint / type-check: `TBD` (ruff, mypy, eslint, tsc – LLD §25.5)
-- Local stack: `TBD` (docker compose – LLD §25.2)
+Run each block from the folder shown. CI (`.github/workflows/ci.yml`) runs the same API and web checks.
+
+**API** (`apps/api`, uv, Python 3.13)
+- Install: `uv sync`
+- Lint: `uv run ruff check .` (auto-fix: `--fix`) · Format: `uv run ruff format .` (CI: `--check`)
+- Type-check: `uv run mypy`
+- Unit tests: `uv run pytest -m "not integration"` · Single test: `uv run pytest tests/test_smoke.py::test_package_has_version`
+- Integration tests (need the local stack): `uv run pytest -m integration`
+
+**Web** (`apps/web`, npm)
+- Install: `npm ci`
+- Lint: `npm run lint` · Type-check: `npm run typecheck` · Tests: `npm test`
+
+**Local stack** (`infra/compose`; see its README for ports and connection strings)
+- First time: `cp .env.example .env`, then set real Langfuse secrets
+- Start core (Postgres, Redis, Qdrant, OTel): `docker compose up -d`
+- Add Langfuse (UI on http://localhost:3001): `docker compose --profile observability up -d`
+- Status: `docker compose ps -a` · Stop: `docker compose down` · Wipe data: `docker compose down -v`
+
+**Build:** none yet. Docker images and the Next.js build come with P1-01 and P1-32.
+
+**Lock files:** `apps/api/uv.lock` and `apps/web/package-lock.json` must resolve from public PyPI / registry.npmjs.org, because CI runs on GitHub. After any dependency change, regenerate them against the public registries, not internal mirrors.
 
 ## Working preferences
 
