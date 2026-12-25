@@ -12,6 +12,7 @@ Status: Phase 0. The repo holds the design documents, the monorepo scaffold (LLD
 | `docs/03-HLD.md` | Architecture, agent graph, RAG, memory, MCP, security, multi-cloud mapping (§15) | Component design |
 | `docs/04-LLD.md` | Repo layout (§2), DB DDL (§4), Redis (§5), API (§7), LangGraph (§8), schemas (§9), policy engine (§14), auth/RBAC (§16), config (§24), deploy (§25), tests (§27) | Implementation detail |
 | `docs/05-PHASE-TRACKER.md` | Phases 0–4, 98 tasks (`P<phase>-<nn>`), milestones M0–M4, critical path, risk and decision logs | Picking or updating work; `/plan P1-14` |
+| `docs/06-PHASE0-DECISIONS.md` | Decision sheet for open questions Q1–Q6 and business rules RULE-01–10, with recommendations | Settling P0-01/P0-02/P0-04 |
 
 The docs are long. Grep for `^## ` headings and requirement IDs (`BR-`, `FR-`, `NFR-`, `RULE-`) and read only the sections you need.
 
