@@ -262,6 +262,8 @@ CREATE TABLE tickets (
   queue           TEXT CHECK (queue IN ('billing','technical_l2','security','legal','vip','general')),  -- §9 EscalationDecision.queue
   sla_due_at      TIMESTAMPTZ,
   resolution_type TEXT CHECK (resolution_type IN ('auto','assisted','human')),
+  clarify_rounds  INT NOT NULL DEFAULT 0,      -- per ticket, survives runs (§8.3); reset on resolve/takeover
+  human_confirm_asked_at TIMESTAMPTZ,          -- RULE-09: AI already asked "do you want a person?"
   external_ref    TEXT,                       -- email thread id / ext ticket id
   created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -762,6 +764,9 @@ class SupportState(TypedDict, total=False):
     tenant_id: str
     ticket_id: str
     run_id: str
+    customer_id: str | None                    # loaded from tickets.customer_id by run_agent
+    customer_tier: str | None                  # loaded from customers.tier by run_agent (§8.6)
+    human_confirm_asked: bool                  # loaded from tickets.human_confirm_asked_at
     channel: Literal["chat", "email", "api", "app"]
     mode: Literal["copilot", "autopilot", "human"]
 
@@ -906,9 +911,10 @@ def route_after_policy(s: SupportState) -> str:
     return "execute"
 ```
 
-- `run_agent` starts every run with `step_count`, `tool_call_count`, `clarify_rounds`, `retrieval_iterations` and `regenerate_count` at 0, and `output_flags` empty, so no route reads a missing key.
+- `run_agent` starts every run with `step_count`, `tool_call_count`, `retrieval_iterations` and `regenerate_count` at 0, and `output_flags` empty, so no route reads a missing key. It also loads `customer_id`, `customer_tier`, `clarify_rounds` and `human_confirm_asked` from the ticket.
+- **Ticket-level counters.** A clarifying question ends the run, and the customer's answer starts a new one, so per-run counters cannot enforce `MAX_CLARIFY`. `clarify_rounds` is therefore stored on `tickets`: `clarify_node` increments it in the same transaction that saves the question, and `run_agent` loads it rather than resetting it. It returns to 0 when the ticket is resolved or a human takes over. The `MAX_CLARIFY` check in `route_from_supervisor` thus counts questions across runs.
 - The output guard can send a draft back at most `MAX_REGENERATE` times; after that the ticket escalates. Regeneration cannot loop and cannot re-run actions.
-- `HUMAN_REQUESTED` is set by the input guard when the customer presses the widget's "Talk to a human" button or clearly asks for a person in a message (RULE-09). It routes straight to escalation with reason `CUSTOMER_REQUEST`. An ambiguous request (for example "this bot is useless") sets `HUMAN_REQUEST_AMBIGUOUS` instead; the supervisor may then ask once whether the customer wants a person, and any yes or a second request escalates.
+- `HUMAN_REQUESTED` is set by the input guard when the customer presses the widget's "Talk to a human" button or clearly asks for a person in a message (RULE-09). It routes straight to escalation with reason `CUSTOMER_REQUEST`. An ambiguous request (for example "this bot is useless") sets `HUMAN_REQUEST_AMBIGUOUS` instead; the supervisor may then ask once whether the customer wants a person. Asking sets `tickets.human_confirm_asked_at`. On every later run, the input guard checks `human_confirm_asked`: a yes, another ambiguous request or an explicit request sets `HUMAN_REQUESTED`, so the AI never asks twice. The marker is cleared when the ticket is resolved.
 - `POST /widget/sessions/{sid}/handoff` does not wait for the graph: `HandoffService` cancels the active run (if any), sets `mode = human`, creates the escalation (`CUSTOMER_REQUEST`, skills-based queue) with a handover package built from the current state, and sends `holding.human_handoff`. A run already in progress stops at its next node boundary.
 
 ### 8.4 HITL Interrupt Node
@@ -964,7 +970,7 @@ async def supervisor_node(state: SupportState):
         context=render_state_digest(state),      # compact JSON of what is known so far
     )
     return {"classification": cls, "next_node": route.next,
-            "effective_mode": effective_mode(state["mode"], cls, state.get("customer"),
+            "effective_mode": effective_mode(state["mode"], cls, state.get("customer_tier"),
                                              state.get("guardrail_flags", []), tenant_autopilot(state)),
             "step_count": state.get("step_count", 0) + 1}
 ```
@@ -976,14 +982,16 @@ A ticket's `mode` is what the tenant or agent asked for. The run uses `effective
 ```python
 RISK_FLAGS = HARD_FLAGS | {"PROMPT_INJECTION", "HUMAN_REQUEST_AMBIGUOUS", "TOXIC_INPUT"}
 
-def effective_mode(mode, cls, customer, flags, cfg: AutopilotConfig) -> str:
+def effective_mode(mode, cls, customer_tier, flags, cfg: AutopilotConfig) -> str:
     if mode != "autopilot":
         return mode                                        # copilot or human stay as they are
     if cls is None or cls.intent not in cfg.live_intents():
         return "copilot"                                   # only intents that passed their gate
     if cls.category in cfg.never.categories or cls.severity in cfg.never.severities:
         return "copilot"                                   # security, legal, P1
-    if customer and customer.tier in cfg.never.tiers and cfg.vip_review:
+    if customer_tier is None:
+        return "copilot"                                   # unknown customer: fail closed
+    if customer_tier in cfg.never.tiers and cfg.vip_review:
         return "copilot"                                   # RULE-05 (per tenant, default on)
     if RISK_FLAGS & set(flags) or cls.risk_flags:
         return "copilot"                                   # any risk flag
@@ -1007,6 +1015,7 @@ autopilot:
 ```
 
 - `live: true` is accepted only with an eval run that meets `gate` and 14 days of co-pilot metrics for that intent; the API checks both. Intents outside the Q3 list are rejected by the config schema.
+- The tier comes from `customer_tier`, which `run_agent` loads from the ticket's customer before the first node runs. It does not depend on the graph visiting the `customer` node. A ticket with no known customer never runs in autopilot.
 - The policy engine (§14.2) uses `effective_mode`, not `mode`.
 - **Send check:** `respond_node` sends to the customer only when `effective_mode == "autopilot"` (or the message is a holding template or a clarifying question in an escalation path). Otherwise it stores the reply as a draft (`GET /tickets/{id}/draft`) for an agent to send.
 
@@ -1014,7 +1023,7 @@ autopilot:
 
 When the input guard flags `ACCOUNT_COMPROMISE` (for example "someone else logged into my account"), the graph runs `protective_action_node` before escalating:
 
-1. If the customer is known, it proposes `force_logout_all_sessions` for that customer only.
+1. If the ticket has a customer (`customer_id`, loaded by `run_agent`; this node runs before the `customer` node), it proposes `force_logout_all_sessions` for that customer only.
 2. The policy engine evaluates it like any action. The catalogue marks this action `protective: true`, so the copilot rule does not turn `auto_approve` into `require_agent`, and the default policy auto-approves it.
 3. The executor runs it (§14.3). The result goes into `action_results` and the handover package, and an audit entry is written.
 4. If the customer is unknown or the call fails, nothing is retried here; the escalation handles it.
