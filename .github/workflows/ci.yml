@@ -14,6 +14,15 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  eval-datasets:
+    name: Eval datasets (schema + references)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate evals/datasets
+        run: python3 evals/validate_datasets.py
+
   api:
     name: API (ruff, mypy, pytest)
     runs-on: ubuntu-latest

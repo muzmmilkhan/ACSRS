@@ -34,6 +34,7 @@ Run each block from the folder shown. CI (`.github/workflows/ci.yml`) runs the s
 - Type-check: `uv run mypy`
 - Unit tests: `uv run pytest -m "not integration"` · Single test: `uv run pytest tests/test_smoke.py::test_package_has_version`
 - Integration tests (need the local stack): `uv run pytest -m integration`
+- Eval datasets (from repo root): `python3 evals/validate_datasets.py`
 
 **Web** (`apps/web`, npm)
 - Install: `npm ci`
