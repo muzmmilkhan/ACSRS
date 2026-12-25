@@ -6,7 +6,7 @@
 | Date | 2026-12-25 |
 | Scope | BRD v1.1, PRD v1.1, HLD v1.1, LLD v1.1, decision sheet ACSRP-DEC-001, and the files already built (`infra/compose`, `.github/workflows/ci.yml`, `apps/api/pyproject.toml`) |
 | Method | Two independent read-only reviews: (A) requirements traceability and decision consistency, (B) internal design consistency. Blockers spot-checked against the text. |
-| Verdict | **Not ready for sign-off.** All 29 findings fixed (see Fix log). Verification pass: all 24 findings (2 blockers, 14 major, 8 minor) fixed. Ready for sign-off. |
+| Verdict | **Signed off 2026-12-25.** All 29 review findings fixed (see Fix log). Verification pass: all 24 findings (2 blockers, 14 major, 8 minor) fixed. |
 
 **Severity:** **Blocker** = would break the implementation, security or an approved rule; fix before sign-off. **Major** = fix before Phase 1 starts. **Minor** = fix when the section is next touched.
 
@@ -147,4 +147,4 @@ P0-05 can be signed off when every blocker and major finding is ✅ and a short 
 
 | Role | Name | Decision | Date |
 |---|---|---|---|
-| Repo owner / Architecture | | | |
+| Repo owner / Architecture | Repo owner | Approved | 2026-12-25 |
