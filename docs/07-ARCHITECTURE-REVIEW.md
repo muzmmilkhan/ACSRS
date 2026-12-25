@@ -6,7 +6,7 @@
 | Date | 2026-12-25 |
 | Scope | BRD v1.1, PRD v1.1, HLD v1.1, LLD v1.1, decision sheet ACSRP-DEC-001, and the files already built (`infra/compose`, `.github/workflows/ci.yml`, `apps/api/pyproject.toml`) |
 | Method | Two independent read-only reviews: (A) requirements traceability and decision consistency, (B) internal design consistency. Blockers spot-checked against the text. |
-| Verdict | **Not ready for sign-off.** All 29 findings fixed (see Fix log). Verification pass: 2 new blockers (fixed), 14 major and 8 minor open. |
+| Verdict | **Not ready for sign-off.** All 29 findings fixed (see Fix log). Verification pass: 2 new blockers and 14 major findings fixed; 8 minor open. |
 
 **Severity:** **Blocker** = would break the implementation, security or an approved rule; fix before sign-off. **Major** = fix before Phase 1 starts. **Minor** = fix when the section is next touched.
 
@@ -106,26 +106,26 @@
 
 ## Verification pass (2026-12-25)
 
-Two independent reviewers ran on the fixed docs: (A) cross-document consistency, which found no blockers, and (B) LLD design. Their findings were checked against the text. The blockers are fixed; the others are open.
+Two independent reviewers ran on the fixed docs: (A) cross-document consistency, which found no blockers, and (B) LLD design. Their findings were checked against the text. Blockers and majors are fixed; minors are open.
 
 | ID | Sev | Finding | Where | Suggested fix | Status |
 |---|---|---|---|---|---|
 | VR-01 | Blocker | VIP check read `state["customer"]`, which is empty unless the graph visits the `customer` node, so a VIP ticket could be sent in autopilot (RULE-05) | LLD §8.6 | `run_agent` loads `customer_tier` from the ticket; unknown tier → copilot | ✅ |
 | VR-02 | Blocker | `clarify_rounds` reset every run and the "asked once" state was lost, so clarification could repeat without limit and RULE-09 "ask once" wasn't enforced | LLD §8.3 | `tickets.clarify_rounds` and `human_confirm_asked_at`, loaded not reset; input guard escalates on the second request | ✅ |
-| VR-03 | Major | RULE-04 "threats" has no flag, detector or template; FR-ESC-01 omits threats | LLD §8.3, §9, §15; PRD FR-ESC-01 | `THREAT` hard flag, detector category, `holding.threat` | ⬜ |
-| VR-04 | Major | Auto-approved actions have no `final_params`, so `{**None}` crashes `execute()` | LLD §14.3 | Policy engine sets `final_params = params` when it approves | ⬜ |
-| VR-05 | Major | Idempotency key from `ticket|type|params` blocks legitimate repeats (second protective logout, re-sent reset) | LLD §4.2, §14.3 | Derive from the proposal id | ⬜ |
-| VR-06 | Major | Auto-approved actions in a mixed plan are dropped on deny or all-rejected | LLD §8.3, §8.4 | Execute whatever is `approved`; replan only when nothing is | ⬜ |
-| VR-07 | Major | Resume job enqueued inside the transaction; the worker can run before commit | LLD §8.4 | Transactional outbox or after-commit enqueue | ⬜ |
-| VR-08 | Major | Decisions not checked against `pending`/`expires_at` or run status | LLD §8.4 | 409 unless pending, unexpired, run `interrupted` | ⬜ |
-| VR-09 | Major | New customer messages race the running graph and the interrupt | LLD §18.2, §8.4 | Per-ticket inbox drained by the supervisor; hold while interrupted | ⬜ |
-| VR-10 | Major | Per-run fields (`classification`, `plan`, `action_results`, …) carry into the next run on the same thread | LLD §8.1, §8.3 | List and reset per-run fields; resettable reducers | ⬜ |
-| VR-11 | Major | After a legal/security escalation, a later message can go back to autopilot | LLD §8.6, §3.3 | Escalation sets `mode = human` or sticky ticket risk flags | ⬜ |
-| VR-12 | Major | Action targets (`customer_id`, `invoice_id`, `order_id`) not bound to the ticket's customer | LLD §14.2, §16.4 | Deny `SUBJECT_MISMATCH`; same check on edits | ⬜ |
-| VR-13 | Major | `BYPASSRLS` cannot be limited to one table | LLD §4.3 | Policy `TO eval_writer` for `tenant_id IS NULL` rows | ⬜ |
-| VR-14 | Major | `idem:http:{key}` is not tenant-scoped | LLD §5 | `idem:http:{tenant}:{principal}:{sha256(key)}` + request hash | ⬜ |
-| VR-15 | Major | LangGraph checkpoint tables are outside RLS, retention and erasure | LLD §4.4, §13.3 | Prune/delete threads on retention, erasure, closure; tenant-checked access | ⬜ |
-| VR-16 | Major | `notify.send` lets the escalation LLM pick external recipients | LLD §11.2 | Internal channels only; recipient from queue config | ⬜ |
+| VR-03 | Major | RULE-04 "threats" has no flag, detector or template; FR-ESC-01 omits threats | LLD §8.3, §9, §15; PRD FR-ESC-01 | `THREAT` hard flag, detector category, `holding.threat` | ✅ |
+| VR-04 | Major | Auto-approved actions have no `final_params`, so `{**None}` crashes `execute()` | LLD §14.3 | Policy engine sets `final_params = params` when it approves | ✅ |
+| VR-05 | Major | Idempotency key from `ticket|type|params` blocks legitimate repeats (second protective logout, re-sent reset) | LLD §4.2, §14.3 | Derive from the proposal id | ✅ |
+| VR-06 | Major | Auto-approved actions in a mixed plan are dropped on deny or all-rejected | LLD §8.3, §8.4 | Execute whatever is `approved`; replan only when nothing is | ✅ |
+| VR-07 | Major | Resume job enqueued inside the transaction; the worker can run before commit | LLD §8.4 | Transactional outbox or after-commit enqueue | ✅ |
+| VR-08 | Major | Decisions not checked against `pending`/`expires_at` or run status | LLD §8.4 | 409 unless pending, unexpired, run `interrupted` | ✅ |
+| VR-09 | Major | New customer messages race the running graph and the interrupt | LLD §18.2, §8.4 | Per-ticket inbox drained by the supervisor; hold while interrupted | ✅ |
+| VR-10 | Major | Per-run fields (`classification`, `plan`, `action_results`, …) carry into the next run on the same thread | LLD §8.1, §8.3 | List and reset per-run fields; resettable reducers | ✅ |
+| VR-11 | Major | After a legal/security escalation, a later message can go back to autopilot | LLD §8.6, §3.3 | Escalation sets `mode = human` or sticky ticket risk flags | ✅ |
+| VR-12 | Major | Action targets (`customer_id`, `invoice_id`, `order_id`) not bound to the ticket's customer | LLD §14.2, §16.4 | Deny `SUBJECT_MISMATCH`; same check on edits | ✅ |
+| VR-13 | Major | `BYPASSRLS` cannot be limited to one table | LLD §4.3 | Policy `TO eval_writer` for `tenant_id IS NULL` rows | ✅ |
+| VR-14 | Major | `idem:http:{key}` is not tenant-scoped | LLD §5 | `idem:http:{tenant}:{principal}:{sha256(key)}` + request hash | ✅ |
+| VR-15 | Major | LangGraph checkpoint tables are outside RLS, retention and erasure | LLD §4.4, §13.3 | Prune/delete threads on retention, erasure, closure; tenant-checked access | ✅ |
+| VR-16 | Major | `notify.send` lets the escalation LLM pick external recipients | LLD §11.2 | Internal channels only; recipient from queue config | ✅ |
 | VR-17 | Minor | Roadmap drift: learning loop (PRD GA vs Phase 2), KB gap report (PRD GA vs P4-02), eval harness/tracing (PRD Beta vs P1-40/41) | PRD §9; tracker | Align PRD §9 with the tracker | ⬜ |
 | VR-18 | Minor | Autopilot "per channel/category" in FR-RES-06 and P2-11 vs per intent in Q3 and LLD | PRD FR-RES-06; tracker P2-11 | "Per intent (Q3), optionally by channel" | ⬜ |
 | VR-19 | Minor | `MemoryRecall.open_tickets` in §13.1 but not in §9 | LLD §9, §13.1 | Drop it (already in `CustomerContext`) | ⬜ |
@@ -134,6 +134,8 @@ Two independent reviewers ran on the fixed docs: (A) cross-document consistency,
 | VR-22 | Minor | Erasure can't find ticket-mined KB content (`kb_docs` has no ticket ids) | LLD §6.1, §13.3 | Add `source_ticket_ids` payload | ⬜ |
 | VR-23 | Minor | Audit hash chain forks under concurrent writers | LLD §4.2 | Serialise per tenant | ⬜ |
 | VR-24 | Minor | `Decimal` and `date` not imported in `outputs.py` | LLD §9 | Add imports | ⬜ |
+
+How the majors were fixed (LLD unless noted): VR-03 `THREAT` flag, detector category, `holding.threat`, PRD FR-ESC-01 (§8.3, §9, §15). VR-04 policy node sets `final_params` with `approved` (§14.3). VR-05 deterministic action ids; key = `sha256(tenant | action id)` (§14.3). VR-06 deny cancels the plan; auto-approved actions run with approved ones after the interrupt; `cancelled` status (§4.2, §8.3, §8.4). VR-07 `outbox` table and relay (§4.2, §8.4, §18.2). VR-08 409 unless pending, unexpired, run interrupted (§8.4). VR-09 messages consumed by the supervisor, follow-up run via outbox, held while interrupted (§4.2, §18.2). VR-10 `PER_RUN_RESET` and `add_or_reset` reducer (§8.1, §8.3). VR-11 escalation sets `mode = human` and sticky `tickets.risk_flags` (§4.2, §8.6). VR-12 catalogue `subjects`, `SUBJECT_MISMATCH`, `billing.get_invoice` (§11.1, §14.2). VR-13 `eval_writer` policy, no `BYPASSRLS` (§4.3). VR-14 tenant- and caller-scoped idempotency key with request hash (§5). VR-15 checkpoint access by worker role only, deletion on retention/erasure/closure (§4.4, §13.3). VR-16 `notify.send` takes a queue, not recipients or text (§11.2).
 
 Also fixed with VR-02: the protective action (§8.7) uses `customer_id` from the ticket, since it runs before the `customer` node.
 

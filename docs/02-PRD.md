@@ -219,7 +219,7 @@ Priority: **P0** = MVP must-have, **P1** = GA, **P2** = later.
 
 | ID | Requirement | Priority |
 |---|---|---|
-| FR-ESC-01 | Escalate on rules: legal/regulatory/security/self-harm keywords, P1 severity with confidence < 0.85, VIP + negative sentiment, 2 failed resolution attempts, customer asks for a human. | P0 |
+| FR-ESC-01 | Escalate on rules: legal/regulatory/security/data breach/self-harm/threat keywords (RULE-04), P1 severity with confidence < 0.85, VIP + negative sentiment, 2 failed resolution attempts, customer asks for a human. | P0 |
 | FR-ESC-02 | Escalate on model judgement: the Escalation Agent scores risk 0–1 with a rationale. | P0 |
 | FR-ESC-03 | Route to queues (Billing, Technical L2, Security, Legal, VIP) using skills-based routing. | P0 |
 | FR-ESC-04 | Attach a handover package: summary, timeline, customer context, diagnosis, actions tried, suggested next step. | P0 |

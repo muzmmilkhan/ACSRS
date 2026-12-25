@@ -264,6 +264,7 @@ CREATE TABLE tickets (
   resolution_type TEXT CHECK (resolution_type IN ('auto','assisted','human')),
   clarify_rounds  INT NOT NULL DEFAULT 0,      -- per ticket, survives runs (§8.3); reset on resolve/takeover
   human_confirm_asked_at TIMESTAMPTZ,          -- RULE-09: AI already asked "do you want a person?"
+  risk_flags      TEXT[] NOT NULL DEFAULT '{}',  -- sticky hard flags seen on this ticket (§8.6)
   external_ref    TEXT,                       -- email thread id / ext ticket id
   created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -284,6 +285,7 @@ CREATE TABLE messages (
   attachments  JSONB NOT NULL DEFAULT '[]',
   metadata     JSONB NOT NULL DEFAULT '{}',   -- citations, model, guardrail flags
   visibility   TEXT NOT NULL DEFAULT 'public' CHECK (visibility IN ('public','internal')),
+  consumed_by_run UUID,                       -- set when a run reads the message (§18.2)
   created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
   PRIMARY KEY (id, created_at)
 ) PARTITION BY RANGE (created_at);
@@ -342,7 +344,7 @@ CREATE TABLE proposed_actions (
   policy_decision TEXT NOT NULL CHECK (policy_decision IN ('auto_approve','require_agent','require_supervisor','deny')),
   policy_rule_id  TEXT,
   status          TEXT NOT NULL DEFAULT 'proposed'
-                  CHECK (status IN ('proposed','pending_approval','approved','rejected','executing','succeeded','failed','denied','expired')),
+                  CHECK (status IN ('proposed','pending_approval','approved','rejected','executing','succeeded','failed','denied','expired','cancelled')),
   final_params    JSONB,                      -- params to execute: approver's edit or params (§14.3)
   executing_since TIMESTAMPTZ,
   idempotency_key TEXT UNIQUE NOT NULL,
@@ -516,6 +518,17 @@ CREATE TABLE policies (
 CREATE UNIQUE INDEX ux_policies_active ON policies (tenant_id, id) WHERE is_active;  -- one live version
 -- PUT /admin/policies/{id} inserts version+1 and switches is_active in one transaction; old versions stay for audit.
 
+CREATE TABLE outbox (                        -- transactional outbox (§18.2)
+  id           BIGSERIAL PRIMARY KEY,
+  tenant_id    UUID NOT NULL REFERENCES tenants(id),
+  topic        TEXT NOT NULL,                 -- queue:agent, ws:tenant, ...
+  payload      JSONB NOT NULL,
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  published_at TIMESTAMPTZ
+);
+CREATE INDEX ix_outbox_unpublished ON outbox (id) WHERE published_at IS NULL;
+-- The relay runs as outbox_relay: SELECT/UPDATE on outbox only, via CREATE POLICY relay ON outbox TO outbox_relay USING (true) (no BYPASSRLS).
+
 CREATE TABLE message_templates (             -- holding and handoff messages (RULE-04, FR-ESC-05)
   tenant_id   UUID NOT NULL REFERENCES tenants(id),
   id          TEXT NOT NULL,                 -- holding.security, holding.human_handoff, ...
@@ -549,7 +562,7 @@ Every table that holds tenant data has `tenant_id NOT NULL` and row-level securi
 -- users, api_keys, customers, tickets, messages, agent_runs, agent_steps,
 -- proposed_actions, approval_requests, action_executions, escalations,
 -- ticket_summaries, memory_facts, memory_episodes, kb_sources, kb_documents,
--- kb_chunks, feedback, audit_log, policies, message_templates
+-- kb_chunks, feedback, audit_log, policies, message_templates, outbox
 DO $$
 DECLARE t text;
 BEGIN
@@ -557,7 +570,7 @@ BEGIN
     'agent_runs','agent_steps','proposed_actions','approval_requests',
     'action_executions','escalations','ticket_summaries','memory_facts',
     'memory_episodes','kb_sources','kb_documents','kb_chunks','feedback',
-    'audit_log','policies','message_templates']
+    'audit_log','policies','message_templates','outbox']
   LOOP
     EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
     EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', t);
@@ -577,12 +590,17 @@ CREATE POLICY tenant_isolation ON eval_runs
 - The API and workers set `SET LOCAL app.tenant_id = :tenant` at the start of each transaction. If it is not set, `current_setting(..., true)` returns NULL and no rows match, so a missing tenant fails closed.
 - The application connects as `app_role`, which does not own the tables and has no `BYPASSRLS`; `FORCE` keeps the policies on even for the owner. Migrations run as a separate owner role.
 - Child rows copy `tenant_id` from their parent on insert. A trigger rejects a child whose `tenant_id` differs from its parent's (for example a `messages` row whose ticket belongs to another tenant).
-- Platform writes to `eval_runs` (CI, nightly) use the `eval_writer` role, which has `BYPASSRLS` on that table only.
+- Platform writes to `eval_runs` (CI, nightly) use the `eval_writer` role. It has no `BYPASSRLS` (a role-wide attribute in Postgres) and is granted `SELECT, INSERT, UPDATE` on `eval_runs` only, with `CREATE POLICY platform_write ON eval_runs TO eval_writer USING (tenant_id IS NULL) WITH CHECK (tenant_id IS NULL)`.
 - An integration test runs every repository query as two tenants and asserts that neither sees the other's rows (§27).
 
 ### 4.4 LangGraph Checkpoints
 
 The `langgraph-checkpoint-postgres` `AsyncPostgresSaver` is used. It creates the `checkpoints`, `checkpoint_blobs` and `checkpoint_writes` tables. `thread_id = ticket_id`, and `checkpoint_ns` is used for sub-graphs.
+
+The checkpoint tables have no `tenant_id`, so RLS cannot protect them. They are handled like this:
+- Only the worker role (`graph_role`) can read or write them; `app_role` (the API) has no grant. Workers open a thread only with a `ticket_id` they first loaded through an RLS-scoped `tickets` query in the job's tenant.
+- State holds redacted message text only (§10.3), never raw bodies.
+- A ticket's threads are deleted (`adelete_thread`) 30 days after closure, by the retention sweep and by erasure (§13.3).
 
 ---
 
@@ -598,7 +616,7 @@ The `langgraph-checkpoint-postgres` `AsyncPostgresSaver` is used. It creates the
 | `rl:{scope}:{id}:{window}` | ZSET | window | Sliding-window rate limit |
 | `tok:{tenant_id}:{yyyymmdd}` | STRING (int) | 2 d | Daily LLM token budget counter |
 | `lock:ticket:{ticket_id}` | STRING (owner token) | 60 s, renewed | One active agent run per ticket. Taken with `SET NX PX 60000`; the worker renews it every 20 s while the run is alive (compare-and-`PEXPIRE` on its token) and releases it with compare-and-`DEL`. A crashed worker loses the lock within 60 s |
-| `idem:http:{key}` | STRING | 24 h | HTTP Idempotency-Key response cache |
+| `idem:http:{tenant_id}:{principal_id}:{sha256(key)}` | HASH (`request_hash`, `response`) | 24 h | HTTP Idempotency-Key response cache. Scoped per tenant and caller; a reused key with a different request body gets `422` |
 | `ws:ticket:{ticket_id}` | PUB/SUB channel | – | Stream tokens/events to clients |
 | `ws:tenant:{tenant_id}:events` | PUB/SUB channel | – | Dashboard events (new ticket, approval) |
 | `queue:*` | Celery internals | – | Job queues: `agent`, `ingest`, `learn`, `eval`, `notify`, `system`, plus `dlq` (§18) |
@@ -767,6 +785,8 @@ class SupportState(TypedDict, total=False):
     customer_id: str | None                    # loaded from tickets.customer_id by run_agent
     customer_tier: str | None                  # loaded from customers.tier by run_agent (§8.6)
     human_confirm_asked: bool                  # loaded from tickets.human_confirm_asked_at
+    ticket_status: str                         # loaded by run_agent
+    ticket_risk_flags: list[str]               # sticky, from tickets.risk_flags (§8.6)
     channel: Literal["chat", "email", "api", "app"]
     mode: Literal["copilot", "autopilot", "human"]
 
@@ -781,13 +801,13 @@ class SupportState(TypedDict, total=False):
     # context & evidence
     customer: "CustomerContext | None"
     memory: "MemoryRecall | None"
-    knowledge: Annotated[list["KnowledgeResult"], add]
+    knowledge: Annotated[list["KnowledgeResult"], add_or_reset]
     diagnosis: "Diagnosis | None"
 
     # decisions
     plan: "ResolutionPlan | None"
     proposed_actions: list["ProposedAction"]
-    action_results: Annotated[list["ActionResult"], add]
+    action_results: Annotated[list["ActionResult"], add_or_reset]
     approval_decision: "ApprovalDecision | None"
     escalation: "EscalationDecision | None"
     reply: "CustomerReply | None"
@@ -801,8 +821,25 @@ class SupportState(TypedDict, total=False):
     regenerate_count: int
     step_count: int
     tool_call_count: int
-    errors: Annotated[list[str], add]
+    errors: Annotated[list[str], add_or_reset]
+
+RESET = object()
+
+def add_or_reset(current: list | None, update: list | object) -> list:
+    return [] if update is RESET else (current or []) + update
+
+# Fields that belong to one run. run_agent sends these with its input, so a new run
+# on the same thread (thread_id = ticket_id) never sees the previous run's plan or results.
+PER_RUN_RESET = {
+    "classification": None, "diagnosis": None, "plan": None, "proposed_actions": [],
+    "approval_decision": None, "escalation": None, "reply": None,
+    "guardrail_flags": [], "output_flags": [], "next_node": None,
+    "knowledge": RESET, "action_results": RESET, "errors": RESET,
+    "step_count": 0, "tool_call_count": 0, "retrieval_iterations": 0, "regenerate_count": 0,
+}
 ```
+
+`messages`, `conversation_summary`, `memory` and `customer` carry over (memory and customer are refreshed by their nodes). The commitment guardrail (§15) checks claims only against the current run's `action_results`.
 
 ### 8.2 Graph Construction
 
@@ -867,7 +904,7 @@ def build_graph(checkpointer: AsyncPostgresSaver):
 ```python
 MAX_STEPS, MAX_TOOL_CALLS, MAX_CLARIFY, MAX_REGENERATE = 25, 15, 2, 2
 CONF_THRESHOLD = {"P1": 0.85, "P2": 0.75, "P3": 0.65, "P4": 0.60}
-HARD_FLAGS = {"SECURITY_INCIDENT", "ACCOUNT_COMPROMISE", "LEGAL_THREAT", "SELF_HARM",
+HARD_FLAGS = {"SECURITY_INCIDENT", "ACCOUNT_COMPROMISE", "LEGAL_THREAT", "THREAT", "SELF_HARM",
               "REGULATOR", "HUMAN_REQUESTED"}
 ESCALATE_OUTPUT_FLAGS = {"CROSS_CUSTOMER_LEAK"}
 REGENERATE_OUTPUT_FLAGS = {"UNGROUNDED", "UNBACKED_COMMITMENT", "TOXIC_OUTPUT", "PII_LEAK"}
@@ -906,12 +943,17 @@ def route_after_output_guard(s: SupportState) -> str:
 
 def route_after_policy(s: SupportState) -> str:
     decisions = {a.policy_decision for a in s["proposed_actions"]}
-    if "deny" in decisions: return "replan"
-    if decisions & {"require_agent", "require_supervisor"}: return "approval"
+    if "deny" in decisions:
+        return "replan"          # policy_node has already cancelled the plan's other actions
+    if decisions & {"require_agent", "require_supervisor"}:
+        return "approval"        # auto-approved actions wait and run with the approved ones
     return "execute"
 ```
 
-- `run_agent` starts every run with `step_count`, `tool_call_count`, `retrieval_iterations` and `regenerate_count` at 0, and `output_flags` empty, so no route reads a missing key. It also loads `customer_id`, `customer_tier`, `clarify_rounds` and `human_confirm_asked` from the ticket.
+- A plan is a unit. If the policy denies any action, `policy_node` sets the plan's other actions to `cancelled` (including ones already `approved` by policy) before replanning, so nothing is left `approved` but unexecuted and the customer never gets half a plan.
+- When a plan needs approval, its auto-approved actions are shown on the approval card and run in the same `execute` step after the interrupt resumes. A rejection of any action does not cancel the others; the approver sees the whole plan and can reject the rest.
+
+- `run_agent` starts every run with `PER_RUN_RESET` (§8.1), so counters start at 0, no route reads a missing key, and nothing from the previous run leaks in. It also loads `customer_id`, `customer_tier`, `clarify_rounds` and `human_confirm_asked` from the ticket.
 - **Ticket-level counters.** A clarifying question ends the run, and the customer's answer starts a new one, so per-run counters cannot enforce `MAX_CLARIFY`. `clarify_rounds` is therefore stored on `tickets`: `clarify_node` increments it in the same transaction that saves the question, and `run_agent` loads it rather than resetting it. It returns to 0 when the ticket is resolved or a human takes over. The `MAX_CLARIFY` check in `route_from_supervisor` thus counts questions across runs.
 - The output guard can send a draft back at most `MAX_REGENERATE` times; after that the ticket escalates. Regeneration cannot loop and cannot re-run actions.
 - `HUMAN_REQUESTED` is set by the input guard when the customer presses the widget's "Talk to a human" button or clearly asks for a person in a message (RULE-09). It routes straight to escalation with reason `CUSTOMER_REQUEST`. An ambiguous request (for example "this bot is useless") sets `HUMAN_REQUEST_AMBIGUOUS` instead; the supervisor may then ask once whether the customer wants a person. Asking sets `tickets.human_confirm_asked_at`. On every later run, the input guard checks `human_confirm_asked`: a yes, another ambiguous request or an explicit request sets `HUMAN_REQUESTED`, so the AI never asks twice. The marker is cleared when the ticket is resolved.
@@ -937,18 +979,19 @@ async def approval_interrupt_node(state: SupportState):
     return {"approval_decision": ApprovalDecision.model_validate(decision)}
 
 def route_after_approval(s: SupportState) -> str:
-    return "execute" if s["approval_decision"].approved_ids() else "replan"
+    auto = [a.id for a in s["proposed_actions"] if a.policy_decision == "auto_approve"]
+    return "execute" if s["approval_decision"].approved_ids() or auto else "replan"
 ```
 
 One interrupt covers all the approvals a plan needs. The graph resumes once, after the last of them is settled:
 
-1. `POST /approvals/{id}/decision` → `ApprovalService.decide()` runs in one transaction. It locks every `approval_requests` row with the same `(run_id, interrupt_id)` (`SELECT ... FOR UPDATE`), records this decision, and checks whether any row is still `pending`.
+1. `POST /approvals/{id}/decision` → `ApprovalService.decide()` runs in one transaction. It locks every `approval_requests` row with the same `(run_id, interrupt_id)` (`SELECT ... FOR UPDATE`) and the `agent_runs` row. It returns `409 Conflict` unless the target request is `pending`, `expires_at > now()` and the run is `interrupted`. Otherwise it records this decision and checks whether any row is still `pending`.
 2. If some are still pending, it returns `200` with `{"status": "recorded", "pending": n}`. The graph stays interrupted.
-3. If none are pending, it flips the run with `UPDATE agent_runs SET status = 'queued' WHERE id = :run_id AND status = 'interrupted'`. Only the transaction whose update hits a row builds the `ApprovalDecision` (one `ActionDecision` per request, with any `edited_params`) and enqueues `resume_agent(ticket_id, interrupt_id, decision)`. Two approvers finishing at the same moment therefore cause one resume.
+3. If none are pending, it flips the run with `UPDATE agent_runs SET status = 'queued' WHERE id = :run_id AND status = 'interrupted'`. Only the transaction whose update hits a row builds the `ApprovalDecision` (one `ActionDecision` per request, with any `edited_params`) and writes a `resume_agent(ticket_id, interrupt_id, decision)` job to the `outbox` table in the same transaction. Two approvers finishing at the same moment therefore cause one resume, and the job only becomes visible after the decisions are committed (§18.2).
 4. `expire_approvals()` (§18.1) marks overdue requests `expired` and applies steps 1–3 the same way, so an interrupt with an expired approval still resumes.
 5. The worker takes the ticket lock and checks that the checkpoint's pending interrupt carries the same `interrupt_id`; a stale or duplicate job is dropped. It then calls `graph.ainvoke(Command(resume=decision.model_dump()), config={"configurable": {"thread_id": ticket_id}})`.
 
-Only approved actions are executed, with the approver's `edited_params` applied. Rejected and expired actions are recorded in `action_results` as `skipped`. If no action was approved, the run goes back to the supervisor to replan.
+`execute` runs every action of the plan whose status is `approved` (auto-approved by policy, or approved by a person with any `edited_params` applied). Rejected and expired actions are recorded in `action_results` as `skipped`. Only if nothing is executable does the run go back to the supervisor to replan.
 
 ### 8.5 Supervisor Node (pattern)
 
@@ -971,7 +1014,8 @@ async def supervisor_node(state: SupportState):
     )
     return {"classification": cls, "next_node": route.next,
             "effective_mode": effective_mode(state["mode"], cls, state.get("customer_tier"),
-                                             state.get("guardrail_flags", []), tenant_autopilot(state)),
+                                             state.get("guardrail_flags", []), tenant_autopilot(state),
+                                             state["ticket_status"], state.get("ticket_risk_flags", [])),
             "step_count": state.get("step_count", 0) + 1}
 ```
 
@@ -982,9 +1026,12 @@ A ticket's `mode` is what the tenant or agent asked for. The run uses `effective
 ```python
 RISK_FLAGS = HARD_FLAGS | {"PROMPT_INJECTION", "HUMAN_REQUEST_AMBIGUOUS", "TOXIC_INPUT"}
 
-def effective_mode(mode, cls, customer_tier, flags, cfg: AutopilotConfig) -> str:
+def effective_mode(mode, cls, customer_tier, flags, cfg: AutopilotConfig,
+                   ticket_status: str, ticket_risk_flags: list[str]) -> str:
     if mode != "autopilot":
         return mode                                        # copilot or human stay as they are
+    if ticket_status in ("escalated", "human_handling") or ticket_risk_flags:
+        return "copilot"                                   # once escalated or risk-flagged, never autonomous
     if cls is None or cls.intent not in cfg.live_intents():
         return "copilot"                                   # only intents that passed their gate
     if cls.category in cfg.never.categories or cls.severity in cfg.never.severities:
@@ -1015,6 +1062,7 @@ autopilot:
 ```
 
 - `live: true` is accepted only with an eval run that meets `gate` and 14 days of co-pilot metrics for that intent; the API checks both. Intents outside the Q3 list are rejected by the config schema.
+- **Escalation is sticky.** `escalation_agent_node` sets `tickets.mode = 'human'` and adds every hard flag to `tickets.risk_flags`. A later harmless message on the same ticket therefore cannot be answered autonomously. Only an agent can set the mode back (`PATCH /tickets/{id}`, audited), and a ticket with risk flags still runs in co-pilot at most.
 - The tier comes from `customer_tier`, which `run_agent` loads from the ticket's customer before the first node runs. It does not depend on the graph visiting the `customer` node. A ticket with no known customer never runs in autopilot.
 - The policy engine (§14.2) uses `effective_mode`, not `mode`.
 - **Send check:** `respond_node` sends to the customer only when `effective_mode == "autopilot"` (or the message is a holding template or a clarifying question in an escalation path). Otherwise it stores the reply as a draft (`GET /tickets/{id}/draft`) for an agent to send.
@@ -1129,7 +1177,7 @@ class EscalationDecision(BaseModel):
     queue: Literal["billing","technical_l2","security","legal","vip","general"]
     priority: Severity
     holding_template_id: Literal["holding.security","holding.account_compromise","holding.legal",
-                                 "holding.self_harm","holding.regulator","holding.human_handoff",
+                                 "holding.self_harm","holding.regulator","holding.threat","holding.human_handoff",
                                  "holding.general"]
     # The model only picks the template; respond_node renders it from message_templates with
     # fixed variables ({ticket_number}, {eta}). No generated text reaches the customer (RULE-04).
@@ -1263,6 +1311,7 @@ Write tools are named after the action they perform: `action_type` in the catalo
 | `crm` | `list_interactions` | read | `{customer_id, limit}` | Interactions |
 | `crm` | `schedule_callback` | **write** | `{customer_id, window_start, window_end, reason, idempotency_key}` | Callback |
 | `billing` | `list_invoices` | read | `{customer_id, since?}` | Invoices |
+| `billing` | `get_invoice` | read | `{invoice_id}` | Invoice with owner `customer_id` |
 | `billing` | `get_subscription` | read | `{customer_id}` | Plan/subscription |
 | `billing` | `issue_refund` | **write** | `{invoice_id, amount, currency, reason, idempotency_key}` | Refund record |
 | `billing` | `apply_credit` | **write** | `{customer_id, amount, currency, reason, idempotency_key}` | Credit record |
@@ -1286,9 +1335,12 @@ Write tools are named after the action they perform: `action_type` in the catalo
 The action catalogue (`config/actions.yaml`) maps each `action_type` to its tool and flags:
 
 ```yaml
-issue_refund:              { server: billing,  monetary: true,  params_schema: refund.json,   policy: refund.tiered }
-force_logout_all_sessions: { server: identity, protective: true, params_schema: customer.json, policy: security.protective }
-delete_account:            { server: identity, requires_identity_verification: true, policy: privacy.delete }  # require_supervisor
+issue_refund:              { server: billing,  monetary: true,  params_schema: refund.json,   policy: refund.tiered,
+                             subjects: { invoice_id: billing.get_invoice } }
+force_logout_all_sessions: { server: identity, protective: true, params_schema: customer.json, policy: security.protective,
+                             subjects: { customer_id: self } }
+delete_account:            { server: identity, requires_identity_verification: true, policy: privacy.delete,  # require_supervisor
+                             subjects: { customer_id: self } }
 ```
 
 A catalogue entry without a matching write tool, or a write tool without a catalogue entry, fails a contract test (§27).
@@ -1305,7 +1357,7 @@ Agents call tools by `<namespace>.<tool>`. MCP namespaces are the servers in §1
 | `catalog` | in-process | `propose_action` (creates a `ProposedAction`; never executes) |
 | `templates` | in-process | `get` (reply and holding templates) |
 | `routing` | in-process | `assign_queue` |
-| `notify` | in-process | `send` (Slack/Teams/email/PagerDuty through the `notify` queue) |
+| `notify` | in-process | `send` `{queue, ticket_id, priority}`: posts a fixed internal alert (ticket link, reason codes, handover summary) to the channels configured for the queue (Slack/Teams/email/PagerDuty). The model cannot choose recipients, channels or text; customer messages go only through `respond_node` |
 
 ```yaml
 agents:
@@ -1432,12 +1484,13 @@ Confidence = `0.5 × mean(top-3 rerank scores) + 0.3 × grounded_ratio + 0.2 × 
 | `memory_facts`, `memory_episodes`, Qdrant `customer_memory` | Deleted |
 | Qdrant `resolved_tickets` | Kept (anonymised at indexing, §6.1) |
 | `agent_steps.input/output` | Deleted after 90 days (traces kept in Langfuse for 30 days) |
+| LangGraph checkpoints | Deleted 30 days after the ticket closes (§4.4) |
 | `audit_log` | Kept (append-only, holds IDs not content); retention set by compliance |
 
 **Erasure** (`POST /customers/{id}/erasure`, `process_erasure`). Creates an erasure request, completed within 30 days (NFR-08), normally within 24 h:
 
 1. Refuse if the tenant or customer is under legal hold; record why.
-2. Delete or anonymise, for that customer: messages and attachments, ticket free text, summaries, handover packages, memory (§13.2 step 5), Qdrant points in every collection filtered by `customer_id` or the customer's `ticket_id`s, Redis keys (`conv:*`, `ctx:customer:*`), Langfuse traces tagged with the customer's ID, and the `customers` row as in the retention sweep.
+2. Delete or anonymise, for that customer: messages and attachments, ticket free text, summaries, handover packages, memory (§13.2 step 5), Qdrant points in every collection filtered by `customer_id` or the customer's `ticket_id`s, Redis keys (`conv:*`, `ctx:customer:*`), the LangGraph checkpoint threads of the customer's tickets, Langfuse traces tagged with the customer's ID, and the `customers` row as in the retention sweep.
 3. Keep `proposed_actions`, `action_executions` and `audit_log` rows needed for financial and audit records, with PII parameters masked.
 4. Backups are not edited; they expire with the PITR window (≤ 35 days, HLD §17). A restore replays the erasure log before the system goes live.
 5. Write an audit record and notify the requester. Systems of record (CRM, billing) are out of scope; the tenant erases there.
@@ -1505,6 +1558,8 @@ def evaluate(action: ProposedAction, ctx: PolicyContext) -> PolicyResult:
         return PolicyResult("deny", "high", "AMOUNT_USD_MISSING")
     if spec.requires_identity_verification and not ctx.customer.identity_verified:
         return PolicyResult("deny", "high", "IDENTITY_NOT_VERIFIED")
+    if not await subjects.belong_to(action.params, spec.subjects, ctx.ticket.customer_id):
+        return PolicyResult("deny", "critical", "SUBJECT_MISMATCH")   # target is another customer's
     policy = policies.active_for(action.action_type, ctx.tenant_id)
 
     rule = first_match(policy.rules, ctx, action)
@@ -1529,6 +1584,7 @@ def evaluate(action: ProposedAction, ctx: PolicyContext) -> PolicyResult:
 ```
 
 - Decision ordering: `auto_approve < require_agent < require_supervisor < deny`. Role ordering: `agent < senior_agent < supervisor`.
+- **Subject binding.** Each catalogue entry lists its target parameters (`subjects`, §11.1). The engine resolves each one through a read tool (for example `billing.get_invoice` for `invoice_id`) and denies the action unless it belongs to the ticket's customer. The same check runs on `edited_params`, because §16.4 re-evaluates edits.
 - Every check runs. A failed precondition no longer returns early, so it cannot skip the identity check or the copilot rule.
 - `PolicyResult.required_role` is copied to `ProposedAction.required_role` and to `approval_requests.required_role`.
 
@@ -1569,10 +1625,10 @@ async def execute(action_id: str) -> ActionResult:
                         status="failed", error=str(error))
 ```
 
-- Only `approved` actions run. The policy engine sets `approved` for `auto_approve`; `ApprovalService.decide()` sets it for an approval and writes `final_params` (the approver's `edited_params`, or the proposed `params`).
+- Only `approved` actions run, and every `approved` action has `final_params`. The policy node sets both for `auto_approve` in one statement (`status = 'approved', final_params = params`); `ApprovalService.decide()` sets them for an approval (`final_params` = the approver's `edited_params`, or the proposed `params`).
 - An action left in `executing` by a crashed worker is reclaimed after 5 minutes. This is safe because every write tool honours `idempotency_key` (§11.1).
 - A failure is returned as an `ActionResult`, not raised, so the graph can tell the customer and count it as a failed resolution attempt (FR-ESC-01).
-- `idempotency_key = sha256(ticket_id | action_type | canonical_json(params))`, computed once when the action is proposed. Edits do not change it, so an action runs at most once.
+- **Action identity.** `ProposedAction.id` is a UUIDv5 of `run_id | step_count | ordinal in the plan`, so a resolution node that re-runs after a crash produces the same ids (the insert is `ON CONFLICT (id) DO NOTHING`). `idempotency_key = sha256(tenant_id | action id)`, computed once at proposal; edits do not change it. Each proposal runs at most once, while a later legitimate repeat (a second protective logout, a re-sent password reset) is a new proposal with a new key.
 
 ---
 
@@ -1584,7 +1640,7 @@ async def execute(action_id: str) -> ActionResult:
 | Malware | Input | ClamAV scan of attachments (async) | Quarantine |
 | PII detection | Input/Output | Presidio analyser + custom recognisers (card, IBAN, account IDs) | Mask in `body_redacted`; block output leakage |
 | Prompt injection | Input + retrieved content | Heuristic patterns + classifier model (e.g., a DeBERTa injection detector) + spotlighting (delimit untrusted content) | Flag `PROMPT_INJECTION`; strip; restrict to read-only tools |
-| Risk keywords | Input | Multilingual regex + classifier (legal, security, self-harm, regulator); sub-flag `ACCOUNT_COMPROMISE` for suspected takeover | Hard escalation; `ACCOUNT_COMPROMISE` runs the protective action first (§8.7) |
+| Risk keywords | Input | Multilingual regex + classifier for the RULE-04 risk types: legal action (`LEGAL_THREAT`), regulator (`REGULATOR`), security incident or data breach (`SECURITY_INCIDENT`), self-harm (`SELF_HARM`), threats of violence or harm to others (`THREAT`); sub-flag `ACCOUNT_COMPROMISE` for suspected takeover | Hard escalation; `ACCOUNT_COMPROMISE` runs the protective action first (§8.7) |
 | Human request | Input | Widget button event, or classifier for explicit requests ("I want a person") vs ambiguous ones | `HUMAN_REQUESTED` → escalation at once; `HUMAN_REQUEST_AMBIGUOUS` → one clarifying question (RULE-09, §8.3) |
 | Toxicity | Input/Output | Classifier | Input: de-escalation template; Output: regenerate |
 | Schema validation | Agent output | Pydantic | Retry once → escalate |
@@ -1752,10 +1808,13 @@ Responses include `X-RateLimit-Limit`, `X-RateLimit-Remaining` and `Retry-After`
 
 ### 18.2 Reliability
 
+- **Transactional outbox.** Jobs and events that depend on a database change (`resume_agent`, `approval.pending`, `escalated`, follow-up `run_agent`) are written to `outbox` in the same transaction as the change. A relay (`LISTEN/NOTIFY` plus a 1 s poll) publishes committed rows to the queue or Redis and sets `published_at`. Nothing is enqueued from inside an open transaction.
 - At-least-once delivery with `acks_late`. Tasks are idempotent: the `lock:ticket:{id}` lock plus DB status checks prevent duplicate runs.
 - The lock is held by heartbeat, not by a fixed TTL, so it lasts as long as the run (up to the 300 s task timeout). If a renewal fails (the token no longer matches), the worker stops the run at the next node boundary without writing further state; the checkpoint lets the next holder continue. The task timeout cancels the heartbeat, so a run can never hold the lock past 300 s + 60 s.
 - Retries: exponential backoff (max 5) for retryable errors. After that the task goes to the dead-letter queue (`queue:dlq`), an alert fires and the ticket falls back to the human queue.
-- If a new customer message arrives while a run is active, it is appended to state and the current run picks it up at the next supervisor step. The run is not restarted.
+- **New customer messages** are only ever written to `messages` (with `consumed_by_run` NULL); nothing outside the running graph edits its state. `supervisor_node` reads unconsumed messages for the ticket at each step, returns them as a state update (so the graph checkpoints them) and marks them consumed by the current run.
+- If messages are still unconsumed when a run ends, `memory_write_node` writes a follow-up `run_agent(ticket_id, "new_message")` to the outbox. A message that arrives while no run holds the lock starts a run at once.
+- While a run is `interrupted`, new messages do not start a run (that would discard the pending interrupt). They are held, shown on the approval card ("customer replied since this was proposed") so the approver can reject a stale plan, and consumed by the follow-up run after the resume.
 
 ---
 
