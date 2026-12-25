@@ -28,12 +28,12 @@
 
 | Phase | Name | Weeks | Tasks | Done | Progress | Status |
 |---|---|---|---|---|---|---|
-| 0 | Discovery & Foundations | W1–W2 | 11 | 2 | 18% | 🟨 |
+| 0 | Discovery & Foundations | W1–W2 | 11 | 3 | 27% | 🟨 |
 | 1 | MVP – Co-pilot | W3–W12 | 43 | 0 | 0% | ⬜ |
 | 2 | Autonomous Tier-1 | W13–W20 | 21 | 0 | 0% | ⬜ |
 | 3 | GA & Multi-Cloud | W21–W24 | 16 | 0 | 0% | ⬜ |
 | 4 | Optimise | W25+ | 7 | 0 | 0% | ⬜ |
-| **Total** | | | **98** | **2** | **2%** | |
+| **Total** | | | **98** | **3** | **3%** | |
 
 ### Milestones
 
@@ -60,7 +60,7 @@
 | P0-05 | Architecture sign-off of BRD/PRD/HLD/LLD | BRD §1.2 | PM | W2 | P0-01, P0-02 | ⬜ |
 | P0-06 | `git init`, monorepo scaffold, branch protection, CODEOWNERS | LLD §2 | PLAT | W1 | – | ✅ |
 | P0-07 | CI skeleton: ruff, mypy, pytest, eslint, tsc, vitest | LLD §25.5 | PLAT | W2 | P0-06 | ✅ |
-| P0-08 | Docker Compose local stack (Postgres, Redis, Qdrant, OTel, Langfuse) | LLD §25.2 | PLAT | W2 | P0-06 | 🟨 |
+| P0-08 | Docker Compose local stack (Postgres, Redis, Qdrant, OTel, Langfuse) | LLD §25.2 | PLAT | W2 | P0-06 | ✅ |
 | P0-09 | Fill in the CLAUDE.md **Commands** section (build, test, lint, local stack) | CLAUDE.md | PLAT | W2 | P0-07, P0-08 | ⬜ |
 | P0-10 | Gold eval datasets v0: 200 classification items, 50 RAG Q&A items | LLD §21.1 | AI / QA | W2 | P0-03 | ⬜ |
 | P0-11 | Security & privacy kickoff: DPA with LLM provider, data classification, threat model | BRD §16, NFR-07/08 | SEC | W2 | – | ⬜ |
@@ -245,3 +245,4 @@ flowchart LR
 | 2026-12-25 | Backend lives in `apps/api/` (uv app, not a package) on Python 3.13; HLD §18, LLD §25.1 and CLAUDE.md updated from 3.12 | P0-07 | Repo owner |
 | 2026-12-25 | Frontend CI runs on a minimal TypeScript skeleton until the Next.js app lands; TypeScript pinned to `~6.0.3` because typescript-eslint 8 supports `<6.1` | P0-07 | Repo owner |
 | 2026-12-25 | `main` protected: PR + both CI checks required, 0 approving reviews (single maintainer), no force push or deletion; `@muzmmilkhan` owns all paths in CODEOWNERS | P0-06 | Repo owner |
+| 2026-12-25 | Local stack in `infra/compose`: localhost-only ports, Postgres on host port 5433 in local `.env` (5432 taken); Langfuse v3 under `observability` profile; MinIO via `cgr.dev/chainguard/minio` pinned by digest (`minio/minio` no longer on Docker Hub) | P0-08 | Repo owner |
