@@ -512,7 +512,7 @@ Each tenant has a home region (`tenants.region`: `us` or `eu`). A region is a **
 | Vector DB (portable default) | Qdrant on EKS | Qdrant on AKS | Qdrant on GKE |
 | Object storage | S3 | Blob Storage | Cloud Storage |
 | Queue (adapter option) | SQS | Service Bus | Pub/Sub |
-| LLM access | Claude on Amazon Bedrock / direct API | Claude on Microsoft Foundry / direct API | Claude on Vertex AI / direct API |
+| LLM access | Claude on Amazon Bedrock (MVP/Beta, P0-11) / direct API | Claude on Microsoft Foundry / direct API | Claude on Vertex AI / direct API |
 | Secrets | Secrets Manager | Key Vault | Secret Manager |
 | Keys / encryption | KMS | Key Vault (HSM) | Cloud KMS |
 | Identity (staff SSO) | Cognito / IAM Identity Center | Entra ID | Cloud Identity / Identity Platform |

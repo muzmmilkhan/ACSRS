@@ -28,12 +28,12 @@
 
 | Phase | Name | Weeks | Tasks | Done | Progress | Status |
 |---|---|---|---|---|---|---|
-| 0 | Discovery & Foundations | W1–W2 | 11 | 10 | 91% | 🟨 |
+| 0 | Discovery & Foundations | W1–W2 | 11 | 11 | 100% | ✅ |
 | 1 | MVP – Co-pilot | W3–W12 | 43 | 0 | 0% | ⬜ |
 | 2 | Autonomous Tier-1 | W13–W20 | 21 | 0 | 0% | ⬜ |
 | 3 | GA & Multi-Cloud | W21–W24 | 16 | 0 | 0% | ⬜ |
 | 4 | Optimise | W25+ | 7 | 0 | 0% | ⬜ |
-| **Total** | | | **98** | **10** | **10%** | |
+| **Total** | | | **98** | **11** | **11%** | |
 
 ### Milestones
 
@@ -63,7 +63,7 @@
 | P0-08 | Docker Compose local stack (Postgres, Redis, Qdrant, OTel, Langfuse) | LLD §25.2 | PLAT | W2 | P0-06 | ✅ |
 | P0-09 | Fill in the CLAUDE.md **Commands** section (build, test, lint, local stack) | CLAUDE.md | PLAT | W2 | P0-07, P0-08 | ✅ |
 | P0-10 | Gold eval datasets v0: 200 classification items, 50 RAG Q&A items | LLD §21.1 | AI / QA | W2 | P0-03 | ✅ |
-| P0-11 | Security & privacy kickoff: DPA with LLM provider, data classification, threat model | BRD §16, NFR-07/08 | SEC | W2 | – | ⬜ |
+| P0-11 | Security & privacy kickoff: DPA with LLM provider, data classification, threat model | BRD §16, NFR-07/08, `docs/09-SECURITY-PRIVACY.md` | SEC | W2 | – | ✅ |
 
 ---
 
@@ -238,6 +238,7 @@ flowchart LR
 |---|---|---|---|---|---|---|
 | 2026-12-25 | P0-07 | Local package indexes (uv and npm) are internal mirrors; lock files built from them point at URLs GitHub Actions can't reach, and the uv mirror lacks `langchain>=1.7.1` | CI can't run until `apps/api/uv.lock` and `apps/web/package-lock.json` are generated against public PyPI / npmjs | Repo owner | Both lock files regenerated against PyPI / npmjs (all entries resolved + integrity) | ✅ Resolved |
 | 2026-12-25 | P0-03 | No real docs or historical tickets are available; the audit kit was only run on synthetic data | P1-21 (resolved-tickets index), eval sets v1 and volume sizing (NFR-04, BR-29) rest on synthetic data until exports arrive | Support Ops | Get read-only US exports and run the audit (docs/08-DATA-AUDIT.md §7) before P1-21 and P1-41 | ⬜ Open |
+| 2026-12-25 | P0-11 | AWS / Bedrock data processing terms not yet reviewed against the DPA checklist | No real customer data may be processed (RULE-07) | Legal / Repo owner | SP-01 in docs/09-SECURITY-PRIVACY.md | ⬜ Open |
 
 ## 10. Decisions Log
 
@@ -252,3 +253,4 @@ flowchart LR
 | 2026-12-25 | Architecture review decisions approved: Supervisor routing on the mid-tier model, troubleshooting/resolution on the frontier model (AR-14); autopilot for the Q3 intents may start in Beta per intent once gated, BR-04 languages in Phase 4 (AR-21); category accuracy ≥ 92%, intent macro-F1 ≥ 0.90, P1 recall ≥ 0.98, faithfulness ≥ 0.95 before guardrails, hallucination < 2% of sent answers (AR-22). See docs/07-ARCHITECTURE-REVIEW.md | P0-05 | Repo owner |
 | 2026-12-25 | Architecture signed off (BRD/PRD/HLD v1.2, LLD v1.2): all 29 review findings and all 24 verification findings fixed; no open blockers. See docs/07-ARCHITECTURE-REVIEW.md (ACSRP-REV-001) | P0-05 | Repo owner |
 | 2026-12-25 | P0-03 closed with the audit method and tooling (`docs/08-DATA-AUDIT.md`, `scripts/data_audit/audit.py`, tests in CI) because no real data exists yet; the audit runs on real exports as a follow-up before P1-21 and P1-41 | P0-03 | Repo owner |
+| 2026-12-25 | MVP/Beta reach Claude through Amazon Bedrock in the US cell (`us-east-1`), not the direct Anthropic API: in-region inference (Q5) and one processor agreement with AWS. Direct API needs its own DPA before it is enabled. LLD §10.2/§24 and HLD §15 updated | P0-11 | Repo owner |

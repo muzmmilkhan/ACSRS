@@ -1276,7 +1276,8 @@ class LLMGateway:
 
 ```yaml
 llm:
-  provider: anthropic               # anthropic | bedrock | vertex | foundry
+  provider: bedrock                 # anthropic | bedrock | vertex | foundry. MVP/Beta: Bedrock (P0-11, docs/09-SECURITY-PRIVACY.md §2.1)
+  # Each model below maps to a Bedrock model ID or inference profile in regions.<cell>.model_map.
   tasks:
     classify:        { model: claude-haiku-5-5,  effort: low,    max_tokens: 1024 }
     route:           { model: claude-sonnet-5-6, effort: low,    max_tokens: 1024 }
@@ -1288,7 +1289,10 @@ llm:
     memory_extract:  { model: claude-haiku-5-5,  effort: low,    max_tokens: 2048 }
     guardrail_judge: { model: claude-haiku-5-5,  effort: low,    max_tokens: 512 }
   regions:                           # data residency (HLD §14.4); a cell only uses its own entry
-    us: { provider: bedrock, endpoint_region: us-east-1 }      # example; overrides llm.provider in this cell
+    us:                                                        # MVP/Beta cell
+      provider: bedrock
+      endpoint_region: us-east-1
+      model_map: {}   # model name -> Bedrock model ID / inference profile, checked for this region; startup fails if a task's model is missing
     eu: { provider: bedrock, endpoint_region: eu-central-1 }   # required before EU/UK tenants
   thinking: adaptive
   streaming: true                    # customer-facing replies
@@ -2020,9 +2024,9 @@ reviewed rather than done.
 | `REDIS_URL` | `rediss://...` | Redis DSN |
 | `QDRANT_URL` / `QDRANT_API_KEY` | `https://qdrant:6333` | Vector DB |
 | `OBJECT_STORE_URL` | `s3://acsrp-prod` / `az://` / `gs://` | Storage adapter selection |
-| `LLM_PROVIDER` | `anthropic` | anthropic/bedrock/vertex/foundry |
+| `LLM_PROVIDER` | `bedrock` | anthropic/bedrock/vertex/foundry (MVP/Beta: `bedrock`, P0-11) |
 | `LLM_CONFIG_PATH` | `/config/llm.yaml` | Task→model routing |
-| `ANTHROPIC_API_KEY` | (secret) | For direct API provider |
+| `ANTHROPIC_API_KEY` | (secret) | Only if the direct API provider is enabled; not used in MVP/Beta. Bedrock uses the pod's IAM role (IRSA), no key |
 | `EMBEDDING_MODEL` / `RERANK_MODEL` | `bge-m3` / `bge-reranker-v2-m3` | Retrieval models |
 | `OIDC_ISSUER` / `OIDC_AUDIENCE` | `https://login...` | Staff SSO |
 | `JWT_SIGNING_KEY_ID` | `kms://...` | Signing key reference |
