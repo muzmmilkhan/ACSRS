@@ -557,6 +557,8 @@ CREATE TABLE eval_runs (
 );
 ```
 
+Implementation (P1-02): the models are in `apps/api/app/db/models/` and the DDL above is the initial Alembic migration (`app/db/migrations/versions/0001_core_schema.py`), statement for statement. Change both together; the integration test `tests/integration/test_migrations.py` fails if they drift. The stock `postgres:16` image has no pg_partman, so until partition maintenance lands, `messages_default` and `audit_log_default` (DEFAULT partitions) take every row. Before monthly partitions are attached, rows in a DEFAULT partition that fall in the new range must be moved out.
+
 ### 4.3 Row-Level Security (multi-tenant)
 
 Every table that holds tenant data has `tenant_id NOT NULL` and row-level security. The only tables without it are the global lookups (`tenants`, `roles`, `permissions`, `role_permissions`), `user_roles` (scoped through `users`), and `eval_runs`, whose `tenant_id` may be NULL for platform evals on the shared gold sets.
@@ -2023,6 +2025,7 @@ reviewed rather than done.
 | `APP_ENV` | `prod` | Environment name |
 | `CELL_REGION` | `us` | This deployment's residency cell (HLD §14.4); the API refuses tenants whose `region` differs |
 | `DATABASE_URL` | `postgresql+asyncpg://...` | Postgres DSN (from secret) |
+| `MIGRATION_DATABASE_URL` | `postgresql+asyncpg://...` | DSN of the owner role that runs Alembic migrations (§4.3); falls back to `DATABASE_URL` |
 | `REDIS_URL` | `rediss://...` | Redis DSN |
 | `QDRANT_URL` / `QDRANT_API_KEY` | `https://qdrant:6333` | Vector DB |
 | `OBJECT_STORE_URL` | `s3://acsrp-prod` / `az://` / `gs://` | Storage adapter selection |
