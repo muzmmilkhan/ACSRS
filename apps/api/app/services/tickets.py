@@ -31,14 +31,14 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final, Literal
 
-from sqlalchemy import or_, select, update
+from sqlalchemy import or_, select, tuple_, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql import func
 
-from app.core.errors import Conflict, NotFound
-from app.db.models import Customer, Message, Outbox, Ticket
+from app.core.errors import Conflict, NotFound, Unprocessable
+from app.db.models import Customer, Message, Outbox, Ticket, TicketSummary, User
 from app.services import audit
 from app.services.audit import Actor
 
@@ -402,38 +402,139 @@ async def take_over(
     return ticket
 
 
+async def _assign_in_tx(
+    db: AsyncSession, ticket: Ticket, assignee_id: uuid.UUID | None, actor: Actor
+) -> None:
+    if assignee_id is not None:
+        active = await db.scalar(
+            select(User.id).where(User.id == assignee_id, User.status == "active")
+        )
+        if active is None:  # RLS: another tenant's user is not found either
+            raise Unprocessable("The assignee is not an active user of this tenant")
+    previous = ticket.assignee_id
+    ticket.assignee_id = assignee_id
+    ticket.updated_at = func.now()
+    await audit.append(
+        db,
+        ticket.tenant_id,
+        actor.event(
+            "ticket.assigned",
+            "ticket",
+            str(ticket.id),
+            {
+                "previous_assignee": str(previous) if previous else None,
+                "assignee": str(assignee_id) if assignee_id else None,
+            },
+        ),
+    )
+
+
 async def assign(
     db: AsyncSession, ticket_id: uuid.UUID, assignee_id: uuid.UUID | None, *, actor: Actor
 ) -> Ticket:
     """Sets or clears the assignee without changing status or mode. Audited."""
+    return await update_ticket(db, ticket_id, actor=actor, assignee=Assign(assignee_id))
+
+
+@dataclass(frozen=True)
+class Assign:
+    """The assignee to set; None clears it. Wrapped so 'clear' differs from 'leave as is'."""
+
+    user_id: uuid.UUID | None
+
+
+async def update_ticket(
+    db: AsyncSession,
+    ticket_id: uuid.UUID,
+    *,
+    actor: Actor,
+    status: Status | None = None,
+    assignee: Assign | None = None,
+    reason: str | None = None,
+) -> Ticket:
+    """Changes the assignee and/or status in one transaction (PATCH /tickets/{id}). Audited.
+
+    The same rules as assign() and change_status(): no changes on a closed ticket, and no
+    `human_handling` (takeover only).
+    """
+    if status is None and assignee is None:
+        raise Unprocessable("Nothing to update")
+    if status == "human_handling":
+        raise InvalidTransition("Use takeover to hand a ticket to a person")
     async with db.begin():
         ticket = await _locked(db, ticket_id)
         if ticket.status == "closed":
             raise TicketClosed("The ticket is closed")
-        previous = ticket.assignee_id
-        ticket.assignee_id = assignee_id
-        ticket.updated_at = func.now()
-        await audit.append(
-            db,
-            ticket.tenant_id,
-            actor.event(
-                "ticket.assigned",
-                "ticket",
-                str(ticket.id),
-                {
-                    "previous_assignee": str(previous) if previous else None,
-                    "assignee": str(assignee_id) if assignee_id else None,
-                },
-            ),
-        )
+        if assignee is not None:
+            await _assign_in_tx(db, ticket, assignee.user_id, actor)
+        if status is not None and status != ticket.status:
+            await _set_status(db, ticket, status, actor, reason)
         await reload(db, ticket)
     return ticket
 
 
+@dataclass(frozen=True)
+class TicketFilter:
+    statuses: Sequence[str] = ()
+    channel: str | None = None
+    mode: str | None = None
+    assignee_id: uuid.UUID | None = None
+    customer_id: uuid.UUID | None = None
+    external_ref: str | None = None
+
+
+Cursor = tuple[datetime, uuid.UUID]  # (created_at, id) of the last row of the previous page
+
+
+async def list_tickets(
+    db: AsyncSession, where: TicketFilter, *, limit: int, after: Cursor | None = None
+) -> list[Ticket]:
+    """Newest first, the session's tenant only (RLS). Fetches `limit` rows."""
+    query = select(Ticket).order_by(Ticket.created_at.desc(), Ticket.id.desc()).limit(limit)
+    if where.statuses:
+        query = query.where(Ticket.status.in_(where.statuses))
+    for column, value in (
+        (Ticket.channel, where.channel),
+        (Ticket.mode, where.mode),
+        (Ticket.assignee_id, where.assignee_id),
+        (Ticket.customer_id, where.customer_id),
+        (Ticket.external_ref, where.external_ref),
+    ):
+        if value is not None:
+            query = query.where(column == value)
+    if after is not None:
+        query = query.where(tuple_(Ticket.created_at, Ticket.id) < tuple_(*after))
+    async with db.begin():
+        return list(await db.scalars(query))
+
+
+async def get_detail(db: AsyncSession, ticket_id: uuid.UUID) -> tuple[Ticket, TicketSummary | None]:
+    """The ticket and its newest summary (handover, closure or rolling), if any."""
+    async with db.begin():
+        ticket = await db.get(Ticket, ticket_id)
+        if ticket is None:
+            raise NotFound("Ticket not found")
+        summary = await db.scalar(
+            select(TicketSummary)
+            .where(TicketSummary.ticket_id == ticket_id)
+            .order_by(TicketSummary.created_at.desc())
+            .limit(1)
+        )
+    return ticket, summary
+
+
 async def list_messages(
-    db: AsyncSession, ticket_id: uuid.UUID, *, include_internal: bool
+    db: AsyncSession,
+    ticket_id: uuid.UUID,
+    *,
+    include_internal: bool,
+    limit: int | None = None,
+    after: Cursor | None = None,
 ) -> list[Message]:
-    """Oldest first. Customers never see internal notes; staff views pass include_internal."""
+    """Oldest first. Customers never see internal notes; staff views pass include_internal.
+
+    NotFound when the ticket does not exist (or is another tenant's), not an empty list.
+    """
     query = (
         select(Message)
         .where(Message.ticket_id == ticket_id)
@@ -441,15 +542,21 @@ async def list_messages(
     )
     if not include_internal:
         query = query.where(Message.visibility == "public")
+    if after is not None:
+        query = query.where(tuple_(Message.created_at, Message.id) > tuple_(*after))
+    if limit is not None:
+        query = query.limit(limit)
     async with db.begin():
+        if await db.scalar(select(Ticket.id).where(Ticket.id == ticket_id)) is None:
+            raise NotFound("Ticket not found")
         return list(await db.scalars(query))
 
 
 async def close_resolved(db: AsyncSession, *, now: datetime | None = None) -> int:
     """Closes the session tenant's tickets resolved more than 48 h ago (auto_close_resolved).
 
-    A system sweep (the scheduled worker job, P1-13): not audited, no outbox row, and limited to the
-    session's tenant by RLS, so the job runs it once per tenant.
+    A system sweep (the scheduled worker job, P1-13): not audited, no outbox row, and limited
+    to the session's tenant by RLS, so the job runs it once per tenant.
     """
     cutoff = (now or datetime.now(UTC)) - AUTO_CLOSE_AFTER
     async with db.begin():

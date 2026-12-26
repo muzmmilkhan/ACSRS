@@ -21,6 +21,7 @@ from app.api.v1.admin_api_keys import router as admin_api_keys_router
 from app.api.v1.audit import router as audit_router
 from app.api.v1.auth import jwks_router
 from app.api.v1.auth import router as auth_router
+from app.api.v1.tickets import router as tickets_router
 from app.core.config import Settings, get_settings
 from app.core.errors import install_error_handlers
 from app.core.logging import configure_logging, get_logger
@@ -153,7 +154,7 @@ def create_app(
     app.include_router(auth_router, prefix=API_PREFIX)
     app.include_router(admin_api_keys_router, prefix=API_PREFIX)
     app.include_router(audit_router, prefix=API_PREFIX)
-    # Versioned routers (tickets, approvals, ...) are mounted under API_PREFIX from P1-09 on.
+    app.include_router(tickets_router, prefix=API_PREFIX)
     return app
 
 

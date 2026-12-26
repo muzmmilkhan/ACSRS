@@ -63,6 +63,12 @@ class Conflict(AppError):
         super().__init__(detail, headers=headers)
 
 
+class Unprocessable(AppError):
+    """A well-formed request the server will not act on (bad cursor, reused idempotency key)."""
+
+    status, slug, title = 422, "unprocessable", "Unprocessable Content"
+
+
 class RateLimited(AppError):
     status, slug, title = 429, "rate-limited", "Too Many Requests"
 

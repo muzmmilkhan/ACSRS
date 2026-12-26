@@ -66,6 +66,8 @@ class Ingested:
 def _validate(inbound: InboundMessage) -> None:
     if not inbound.body.strip() and not inbound.attachments:
         raise InvalidInbound("a message needs a body or an attachment")
+    if "\x00" in inbound.body:
+        raise InvalidInbound("body contains a NUL character")
     if len(inbound.body) > MAX_BODY:
         raise InvalidInbound(f"body is longer than {MAX_BODY} characters")
     if inbound.external_ref is not None and not inbound.external_ref.strip():

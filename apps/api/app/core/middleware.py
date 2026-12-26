@@ -23,6 +23,17 @@ _QUIET_PATHS = frozenset({"/healthz", "/readyz"})
 log = get_logger("access")
 
 
+def route_template(scope: Scope) -> str:
+    """The matched route's full template ("/api/v1/tickets/{ticket_id}"), or "unmatched".
+
+    FastAPI 0.168 keeps included routers' routes without the include prefix in
+    scope["route"]; the effective route context has the full path.
+    """
+    context = (scope.get("fastapi") or {}).get("effective_route_context")
+    path = getattr(context, "path", None) or getattr(scope.get("route"), "path", None)
+    return path or "unmatched"
+
+
 class RequestContextMiddleware:
     """Pure ASGI middleware (no BaseHTTPMiddleware, so streaming and WebSockets are untouched).
 
@@ -90,8 +101,7 @@ class RequestContextMiddleware:
             )
             await response(scope, receive, send_with_id)
         finally:
-            route = scope.get("route")
-            path = getattr(route, "path", None) or "unmatched"
+            path = route_template(scope)
             if path not in _QUIET_PATHS:
                 log.info(
                     "http.request",

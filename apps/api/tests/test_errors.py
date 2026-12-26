@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import Iterator
 from typing import Any
 
@@ -152,7 +153,19 @@ def test_unmatched_paths_are_not_logged_raw(
     import json
 
     capsys.readouterr()
-    c.get("/api/v1/tickets/jo@mail.com")
+    c.get("/api/v1/no-such-thing/jo@mail.com")
     lines = [json.loads(x) for x in capsys.readouterr().out.splitlines() if x.startswith("{")]
     access = [x for x in lines if x.get("event") == "http.request"]
     assert access and access[-1]["path"] == "unmatched"
+
+
+def test_matched_paths_are_logged_as_their_full_template(
+    c: TestClient, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import json
+
+    capsys.readouterr()
+    c.get(f"/api/v1/tickets/{uuid.uuid4()}")  # 401, but the route matched
+    lines = [json.loads(x) for x in capsys.readouterr().out.splitlines() if x.startswith("{")]
+    access = [x for x in lines if x.get("event") == "http.request"]
+    assert access and access[-1]["path"] == "/api/v1/tickets/{ticket_id}"

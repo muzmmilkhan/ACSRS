@@ -5,7 +5,7 @@
 | Field | Value |
 |---|---|
 | Document ID | ACSRP-LLD-001 |
-| Version | 1.6 |
+| Version | 1.7 |
 | Status | Draft for Review |
 | Date | 2026-12-26 |
 | Owner | Engineering Leads (Backend, AI, Frontend, Platform) |
@@ -20,6 +20,7 @@
 | 1.4 | 2026-12-26 | Engineering Leads | Rate limiting (P1-07): per-endpoint auth limits, a failed API key limit, implementation note (§17.2); rate-limit settings and `FORWARDED_ALLOW_IPS` (§24) |
 | 1.5 | 2026-12-26 | Engineering Leads | Audit log (P1-08): implementation note and immutability triggers (§4.3), `GET /audit` filters and pagination (§7.2), audited bootstrap and API key actions (§16.4, §17.1) |
 | 1.6 | 2026-12-26 | Engineering Leads | Tickets (P1-09): takeover and human-mode edges in the state machine and its implementation note (§3.3); `ix_tickets_external_ref` for threading and `tickets.follows_ticket_id` for closed-ticket follow-ups (§4.2) |
+| 1.7 | 2026-12-26 | Engineering Leads | Ticket API (P1-10): implementation note under §7.2 (staff vs API key behaviour, PATCH scope, idempotency); `POST /tickets` response matches the services (§7.3) |
 
 ---
 
@@ -782,6 +783,15 @@ The checkpoint tables have no `tenant_id`, so RLS cannot protect them. They are 
 | GET | `/metrics` | Prometheus | internal network |
 | WS | `/ws/dashboard` | Dashboard event stream | authenticated |
 
+**Ticket endpoints, implementation (P1-10):** `app/api/v1/tickets.py`, over TicketService and ChannelService (§3.2).
+- Staff and API keys share the routes. A staff message is an agent reply (`public`) or note (`internal`), sent as that user. An API key's message is the customer's next message: it goes through ChannelService, so the status rules of §3.3 apply (an AI run may be queued) and a closed ticket gets a linked follow-up. API keys post public messages only and see public messages only; staff see internal notes.
+- `POST /tickets` takes `channel` `api` or `app` (chat and email have their own endpoints) and creates through ChannelService, so `metadata.external_ref` threads like any channel. Other metadata is kept on the first message (≤ 4 KB).
+- `PATCH /tickets/{id}` changes `status` and/or `assignee_id` (`null` clears it) in one transaction: both apply or neither. The assignee must be an active user of the tenant (422). `mode` cannot be patched: `human` comes from `POST /takeover`, the AI hand-back and autopilot from later tasks (§8.6). `human_handling` is takeover-only (409).
+- `POST /tickets/{id}/takeover` assigns the ticket to the calling staff member; API keys get 403.
+- Lists are newest first (tickets) or oldest first (messages), with an opaque `(created_at, id)` cursor; filters on `GET /tickets`: `status` (repeatable), `channel`, `mode`, `assignee_id`, `customer_id`, `external_ref`.
+- `Idempotency-Key` on `POST /tickets` and `POST /tickets/{id}/messages` (§5 `idem:http:*`): a retry gets the first response with `Idempotent-Replayed: true`; a retry while the first runs gets 409; the same key with another body gets 422. Only successful responses are stored, and with Redis down the request runs unchecked.
+- Attachments: only an empty list until object storage and the malware scan (§15) are built.
+
 ### 7.3 Sample Payloads
 
 **POST `/tickets`**
@@ -794,10 +804,11 @@ The checkpoint tables have no `tenant_id`, so RLS cannot protect them. They are 
   "metadata": { "source_system": "zendesk", "external_ref": "ZD-1029" }
 }
 ```
-**201 Created**
+**201 Created** (200 when `metadata.external_ref` names an open ticket's thread and the message joins it: `"created": false`)
 ```json
-{ "id": "7c1e...", "number": 104233, "status": "ai_processing", "agent_run_id": "a3f0..." }
+{ "id": "7c1e...", "number": 104233, "status": "new", "run_queued": true, "created": true }
 ```
+The first agent run is queued through the outbox in the same commit; the worker moves the ticket to `ai_processing` when it starts. `agent_run_id` is added when runs are persisted (P1-24).
 
 **POST `/approvals/{id}/decision`**
 ```json
