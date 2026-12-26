@@ -93,6 +93,15 @@ class Settings(BaseSettings):
     smtp_starttls: bool = True
     smtp_timeout_s: float = Field(default=10.0, gt=0)
 
+    # Workers (LLD §18). They use DATABASE_URL (a login in graph_role) and REDIS_URL (also
+    # the Celery broker). The outbox relay has its own login in outbox_relay, the only role
+    # that reads every tenant's outbox rows.
+    outbox_relay_database_url: SecretStr | None = None
+    outbox_relay_batch: int = Field(default=100, gt=0, le=1000)
+    outbox_relay_poll_s: float = Field(default=1.0, gt=0)  # LISTEN/NOTIFY wakes it sooner
+    dlq_max_entries: int = Field(default=10_000, gt=0)
+    email_sent_ttl_s: int = Field(default=7 * 86_400, gt=0)  # dedup of at-least-once sends
+
     # Paths to the RFC 7807 problem types.
     error_type_base: str = "https://acsrp.dev/errors/"
 

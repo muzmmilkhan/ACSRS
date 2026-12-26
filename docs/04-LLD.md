@@ -5,7 +5,7 @@
 | Field | Value |
 |---|---|
 | Document ID | ACSRP-LLD-001 |
-| Version | 1.9 |
+| Version | 1.10 |
 | Status | Draft for Review |
 | Date | 2026-12-26 |
 | Owner | Engineering Leads (Backend, AI, Frontend, Platform) |
@@ -23,6 +23,7 @@
 | 1.7 | 2026-12-26 | Engineering Leads | Ticket API (P1-10): implementation note under §7.2 (staff vs API key behaviour, PATCH scope, idempotency); `POST /tickets` response matches the services (§7.3) |
 | 1.8 | 2026-12-26 | Engineering Leads | Chat widget (P1-11): `widget_sites` table (§4.2, §4.3), `ws:session:{sid}` and the widget session fields (§5), `GET /widget/sessions/{sid}/messages` and the widget implementation note (§7.2), widget sessions (§16.2), streaming filter (§19) |
 | 1.9 | 2026-12-26 | Engineering Leads | Email channel (P1-12): `email_mailboxes` and `email_message_ids` tables (§4.2, §4.3), email webhook implementation note (§7.2), email outbound (§19) |
+| 1.10 | 2026-12-26 | Engineering Leads | Workers (P1-13): outbox NOTIFY trigger (§4.2), queue, DLQ and email-dedup keys (§5), worker and relay implementation note (§18.3), relay settings (§24), relay process (§25) |
 
 ---
 
@@ -596,6 +597,7 @@ CREATE TABLE outbox (                        -- transactional outbox (§18.2)
 );
 CREATE INDEX ix_outbox_unpublished ON outbox (id) WHERE published_at IS NULL;
 -- The relay runs as outbox_relay: SELECT and UPDATE (published_at) on outbox only, via policies relay_read (FOR SELECT) and relay_mark (FOR UPDATE) TO outbox_relay USING (true) (no BYPASSRLS).
+-- Migration 0010: a statement-level AFTER INSERT trigger runs pg_notify('outbox', ''), delivered on commit, to wake the relay.
 
 CREATE TABLE message_templates (             -- holding and handoff messages (RULE-04, FR-ESC-05)
   tenant_id   UUID NOT NULL REFERENCES tenants(id),
@@ -699,7 +701,9 @@ The checkpoint tables have no `tenant_id`, so RLS cannot protect them. They are 
 | `ws:conn:{sid}` | ZSET (connection id → lease expiry) | session TTL | Open widget sockets of a session (max 3); each lease is renewed every heartbeat, so a dead server's sockets stop counting within two heartbeats |
 | `ws:session:{sid}` | PUB/SUB channel | – | Internal: tells a widget connection its session moved to another ticket (first message, or a closed ticket's follow-up) |
 | `ws:tenant:{tenant_id}:events` | PUB/SUB channel | – | Dashboard events (new ticket, approval) |
-| `queue:*` | Celery internals | – | Job queues: `agent`, `ingest`, `learn`, `eval`, `notify`, `system`, plus `dlq` (§18) |
+| `agent`, `ingest`, `learn`, `eval`, `notify`, `system` | LIST (Celery/kombu) | – | Celery job queues (§18), named in outbox rows as `queue:<name>`; KEDA scales on their length. Kombu also keeps `unacked`, `unacked_index` and `_kombu.binding.*` |
+| `queue:dlq` | LIST of JSON | – (capped at 10 000, newest first) | Dead-lettered jobs: task, queue, task id, tenant, kwargs (ids only), error class, attempts, time; no message text (§18.3) |
+| `notify:sent:{tenant_id}:{email_message_id}` | STRING (`sending` / `sent`) | 90 s claim, then 7 d | Send claim for an email reply (`SET NX` before sending, `sent` after): a redelivered or concurrent `send_email` does not send it twice |
 | `session:widget:{sid}` | HASH (`token_hash`, `tenant_id`, `site_id`, `origin`, `ticket_id`) | 2 h sliding | Customer widget session; only the sha256 of its bearer token is stored |
 | `revoked:jti:{jti}` | STRING | token exp | JWT revocation list |
 | `refresh:{fid}:family` | HASH (`user_id`, `tenant_id`, `revoked`) | 7 d from login, never renewed | Refresh token family = one login session with an absolute lifetime (§16.1). `{fid}` is a Cluster hash tag |
@@ -1972,6 +1976,16 @@ Responses include `X-RateLimit-Limit`, `X-RateLimit-Remaining` and `Retry-After`
 - If messages are still unconsumed when a run ends, `memory_write_node` writes a follow-up `run_agent(ticket_id, "new_message")` to the outbox. A message that arrives while no run holds the lock starts a run at once.
 - While a run is `interrupted`, new messages do not start a run (that would discard the pending interrupt). They are held, shown on the approval card ("customer replied since this was proposed") so the approver can reject a stale plan, and consumed by the follow-up run after the resume.
 
+### 18.3 Implementation (P1-13)
+
+`app/workers/`: `celery_app.py` (the Celery app and tasks), `jobs.py` (async job bodies), `relay.py`, `dlq.py`, `queues.py`, `runtime.py`; the lock is `app/core/locks.py`.
+- **Celery 5** on the Redis broker: `acks_late`, `task_reject_on_worker_lost`, prefetch 1, JSON only, no result backend, `visibility_timeout` 20 min: longer than the longest task on this broker (agent, 330 s) and the longest retry countdown (600 s, waited unacked), and the delay before a job is redelivered when its whole worker dies (a dead pool child is requeued at once). The hour-long ingest and eval tasks will use their own broker database and timeout. Tasks are routed by name to their queue (`run_agent`, `resume_agent` → `agent`; `send_email` → `notify`; `ticket_fallback` → `system`); the others in §18.1 are registered by the tasks that build them. Each worker process keeps one asyncio loop and one set of connections, created after the fork; jobs get an asyncio deadline (agent 300 s, notify 30 s, system 60 s) and Celery's hard limit (deadline + 30 s) is a backstop for code that blocks the loop. Workers use `DATABASE_URL`, which in a deployment is a login in `graph_role`.
+- **Retries:** network, database, Redis, SMTP 4xx and socket-timeout errors (`OSError` and the driver errors), a busy lock or send claim (`Busy`) and a lost lock (`LockLost`) are retried with exponential backoff and jitter (cap 600 s), at most 5 times. Not retried: a job's own deadline (`JobTimeout`, which would repeat the same paid agent work), `Permanent` (SMTP 5xx, refused recipient) and other errors. Retries and failures are logged by `JobTask` with the error class only; Celery's own trace logger, which prints exception text, is silenced.
+- **Dead letters:** a job that fails for good is pushed to `queue:dlq` (§5) and logged as `task.dead_lettered` (error class only) for alerting. A dead `agent` job queues `ticket_fallback` (a task, because after a hard time limit `on_failure` runs in the worker's parent process, which must not open connections). It calls `fall_back_to_human`: `mode = human`, and a ticket the AI owned (`new`, `ai_processing`, `awaiting_customer`, `awaiting_approval`) becomes `escalated`, the human queue; the assignee stays, the change is audited (`ticket.ai_failed` by `system:worker`) and `ticket.escalated` goes to `ws:tenant:{tid}:events` through the outbox. P1-29 adds the handover package and the customer's holding message. `python -m app.cli dlq list` shows entries; `dlq requeue --task-id <id>` (or `--all`) sends a job back with the same arguments, then removes the entry (a broker failure keeps it).
+- **Relay:** `python -m app.workers.relay`, its own process with a login in `outbox_relay` (`OUTBOX_RELAY_DATABASE_URL`). It listens on `outbox` (migration 0010) and polls every second, claims up to 100 rows with `FOR UPDATE SKIP LOCKED` (replicas are safe), publishes and marks them in one transaction. `queue:<name>` rows become Celery tasks with the row's `tenant_id` (a payload cannot choose another) and task id `outbox-<row id>`; a row whose task is not routed to that queue is dead-lettered. `ws:*` rows go to Redis pub/sub. A failed publish (or dead-letter push) stops the batch, keeping order, and is retried on the next pass; a payload that is not a JSON object is dead-lettered; a crash between publish and commit republishes: at-least-once. Published rows stay in `outbox`; deleting them is part of the retention sweep.
+- **Ticket lock:** `TicketLock` (§5 `lock:ticket:{id}`) renews every 20 s; a renewal that finds another token, or no successful renewal for a whole TTL, marks it lost and `ensure()` raises `LockLost`, so the run stops at the next node boundary.
+- **Jobs now:** `run_agent` takes the lock (busy: return, the active run picks up new messages), loads the ticket tenant-scoped and starts only if `mode = ai` and the status is `new`, `ai_processing` or `awaiting_customer`; the graph itself comes with P1-24. `resume_agent` does the same for `awaiting_approval`; a busy lock is retried rather than dropped. `send_email` delivers P1-12 replies under a send claim (`notify:sent:*`); a failure before the server accepts releases the claim, and a failing `QUIT` after acceptance is ignored. The one window left is a crash between acceptance and the claim turning `sent`: the claim expires and the retry sends again.
+
 ---
 
 ## 19. Streaming & Real-time
@@ -2162,7 +2176,8 @@ reviewed rather than done.
 | `CELL_REGION` | `us` | This deployment's residency cell (HLD §14.4); the API refuses tenants whose `region` differs |
 | `DATABASE_URL` | `postgresql+asyncpg://...` | Postgres DSN (from secret) |
 | `MIGRATION_DATABASE_URL` | `postgresql+asyncpg://...` | DSN of the owner role that runs Alembic migrations (§4.3); falls back to `DATABASE_URL` |
-| `REDIS_URL` | `rediss://...` | Redis DSN |
+| `REDIS_URL` | `rediss://...` | Redis DSN; also the Celery broker (§18.3) |
+| `OUTBOX_RELAY_DATABASE_URL` | `postgresql+asyncpg://...` | The outbox relay's login in `outbox_relay` (§18.3); `OUTBOX_RELAY_BATCH` (100) and `OUTBOX_RELAY_POLL_S` (1.0) tune it |
 | `QDRANT_URL` / `QDRANT_API_KEY` | `https://qdrant:6333` | Vector DB |
 | `OBJECT_STORE_URL` | `s3://acsrp-prod` / `az://` / `gs://` | Storage adapter selection |
 | `LLM_PROVIDER` | `bedrock` | anthropic/bedrock/vertex/foundry (MVP/Beta: `bedrock`, P0-11) |
@@ -2221,6 +2236,7 @@ services:
   api:      { build: { context: ., dockerfile: infra/docker/api.Dockerfile }, env_file: .env, ports: ["8000:8000"], depends_on: [postgres, redis, qdrant] }
   worker:   { build: { context: ., dockerfile: infra/docker/api.Dockerfile }, command: celery -A app.workers worker -Q agent,ingest,learn,notify,eval,system -c 4, env_file: .env, depends_on: [redis, postgres] }
   beat:     { build: { context: ., dockerfile: infra/docker/api.Dockerfile }, command: celery -A app.workers beat, env_file: .env }
+  relay:    { build: { context: ., dockerfile: infra/docker/api.Dockerfile }, command: python -m app.workers.relay, env_file: .env, depends_on: [redis, postgres] }
   mcp-crm:     { build: ./mcp-servers/crm }
   mcp-billing: { build: ./mcp-servers/billing }
   mcp-orders:  { build: ./mcp-servers/orders }

@@ -7,6 +7,7 @@ tests/integration/test_email_stack.py.
 from __future__ import annotations
 
 import json
+import smtplib
 import time
 from typing import Any
 
@@ -211,11 +212,12 @@ def test_smtp_sender_uses_starttls_and_login(monkeypatch: pytest.MonkeyPatch) ->
         def __init__(self, host: str, port: int, timeout: float) -> None:
             calls.append(("connect", host, port, timeout))
 
-        def __enter__(self) -> FakeSMTP:
-            return self
-
-        def __exit__(self, *_: Any) -> None:
+        def quit(self) -> None:
             calls.append(("quit",))
+            raise smtplib.SMTPServerDisconnected("gone")  # after acceptance: not an error
+
+        def close(self) -> None:
+            calls.append(("close",))
 
         def starttls(self, context: Any) -> None:
             calls.append(("starttls",))
@@ -240,6 +242,7 @@ def test_smtp_sender_uses_starttls_and_login(monkeypatch: pytest.MonkeyPatch) ->
         ("login", "u", "p"),
         ("send", "jane@example.com", "<r1@mail.acsrp.invalid>"),
         ("quit",),
+        ("close",),
     ]
     with pytest.raises(ValueError):
         SmtpSender(Settings(app_env="test", email_backend="smtp"))

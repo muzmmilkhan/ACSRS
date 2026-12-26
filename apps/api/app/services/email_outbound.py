@@ -209,12 +209,20 @@ class SmtpSender:
     def _send_sync(self, email: OutgoingEmail) -> None:
         s = self._settings
         assert s.smtp_host is not None  # noqa: S101 - checked in __init__
-        with smtplib.SMTP(s.smtp_host, s.smtp_port, timeout=s.smtp_timeout_s) as smtp:
+        smtp = smtplib.SMTP(s.smtp_host, s.smtp_port, timeout=s.smtp_timeout_s)
+        try:
             if s.smtp_starttls:
                 smtp.starttls(context=ssl.create_default_context())
             if s.smtp_username and s.smtp_password is not None:
                 smtp.login(s.smtp_username, s.smtp_password.get_secret_value())
             smtp.send_message(email.to_mime())
+        except BaseException:
+            smtp.close()
+            raise
+        try:
+            smtp.quit()  # the message is accepted: a failure from here on must not resend it
+        except (smtplib.SMTPException, OSError):
+            smtp.close()
 
     async def send(self, email: OutgoingEmail) -> None:
         await asyncio.to_thread(self._send_sync, email)

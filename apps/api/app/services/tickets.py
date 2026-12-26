@@ -404,6 +404,54 @@ async def take_over(
     return ticket
 
 
+WORKER: Final = Actor("system", "worker")
+
+
+# Statuses in which the AI owns the next step; a dead job there leaves nobody working on it.
+AI_OWNED: Final = frozenset({"new", "ai_processing", "awaiting_customer", "awaiting_approval"})
+
+
+async def fall_back_to_human(db: AsyncSession, ticket_id: uuid.UUID, *, reason: str) -> bool:
+    """An AI job for the ticket failed for good (dead-lettered, §18.2): people take over.
+
+    `mode = human`, so no further run starts, and a ticket the AI was working on becomes
+    `escalated`, the human queue (bypassing TRANSITIONS: no AI step can make this move). The
+    assignee stays; the dashboard is told through the outbox. False if it is closed or already
+    human. Audited. P1-29 adds the handover package and the customer's holding message.
+    """
+    async with db.begin():
+        ticket = await db.scalar(select(Ticket).where(Ticket.id == ticket_id).with_for_update())
+        if ticket is None or ticket.status not in OPEN or ticket.mode == "human":
+            return False
+        from_status = ticket.status
+        ticket.mode = "human"
+        if from_status in AI_OWNED:
+            ticket.status = "escalated"
+        ticket.updated_at = func.now()
+        db.add(
+            Outbox(
+                tenant_id=ticket.tenant_id,
+                topic=f"ws:tenant:{ticket.tenant_id}:events",
+                payload={
+                    "type": "ticket.escalated",
+                    "ticket_id": str(ticket.id),
+                    "reason": "ai_failed",
+                },
+            )
+        )
+        await audit.append(
+            db,
+            ticket.tenant_id,
+            WORKER.event(
+                "ticket.ai_failed",
+                "ticket",
+                str(ticket.id),
+                {"reason": reason, "from_status": from_status, "status": ticket.status},
+            ),
+        )
+    return True
+
+
 async def _assign_in_tx(
     db: AsyncSession, ticket: Ticket, assignee_id: uuid.UUID | None, actor: Actor
 ) -> None:

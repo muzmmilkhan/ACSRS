@@ -4,6 +4,8 @@
   uv run python -m app.cli audit-verify --tenant-id <uuid>   # exit 3 if the chain is broken
   uv run python -m app.cli widget-site --tenant-id <uuid> --name Shop --origin https://shop.example
   uv run python -m app.cli email-mailbox --tenant-id <uuid> --address support@acme.example
+  uv run python -m app.cli dlq list [--limit 50]       # dead-lettered jobs, newest first
+  uv run python -m app.cli dlq requeue (--task-id <id> | --all)
 
 `bootstrap` creates a tenant and invites its first admin, so the first person can log in (staff
 accounts are invite-only, LLD §16.1). Later users are invited by that admin. It connects with
@@ -14,18 +16,25 @@ assignment, so run this again after re-seeding.
 
 `widget-site` creates a chat widget site and prints its public site key; `--origin` (repeat it)
 lists the exact origins the widget may run on (LLD §16.2).
+
+`dlq` reads the dead-letter queue (REDIS_URL, LLD §18.2). `requeue` sends a job back to its
+queue with the same arguments and removes it from the list; fix the cause first. Requeuing a
+dead agent job does not undo its fallback: the ticket stays with a person (`mode = human`).
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import os
 import re
 import sys
 import uuid
 from dataclasses import dataclass
+from typing import Any
 
+import redis
 import redis.asyncio as aioredis
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import SQLAlchemyError
@@ -38,6 +47,8 @@ from app.db.models import Role, Tenant, User, UserRole
 from app.db.tenant import SET_TENANT
 from app.services import audit, email_inbound, widget
 from app.services.audit import SYSTEM_BOOTSTRAP, Actor
+from app.workers import dlq
+from app.workers.queues import ROUTES
 
 CLI_WIDGET_SITE = Actor("system", "cli:widget-site")
 CLI_EMAIL_MAILBOX = Actor("system", "cli:email-mailbox")
@@ -308,6 +319,43 @@ async def _run_audit_verify(args: argparse.Namespace) -> int:
     return 3
 
 
+def _redis_sync() -> redis.Redis:
+    url = os.environ.get("REDIS_URL")
+    if not url:
+        raise SystemExit("Set REDIS_URL")
+    return redis.Redis.from_url(url)
+
+
+def run_dlq(args: argparse.Namespace, client: redis.Redis, sender: Any | None = None) -> int:
+    if args.action == "list":
+        for _, job in dlq.entries(client, args.limit):
+            print(job.dumps())
+        return 0
+    if not args.all and not args.task_id:
+        print("give --task-id or --all", file=sys.stderr)
+        return 2
+    if sender is None:
+        from app.workers import celery  # the broker settings
+
+        sender = celery
+    task_sender: Any = sender
+    requeued = skipped = 0
+    for raw, job in dlq.entries(client, 1_000_000):
+        if not args.all and job.task_id != args.task_id:
+            continue
+        if ROUTES.get(job.task) is None:
+            print(f"skipped {job.task_id}: {job.task!r} is not a known task", file=sys.stderr)
+            skipped += 1
+            continue
+        # Send first: if the broker is down the entry stays. Two operators requeuing at once
+        # send it twice, which idempotent jobs tolerate.
+        task_sender.send_task(job.task, kwargs=dict(job.kwargs), queue=ROUTES[job.task])
+        dlq.remove(client, raw)
+        requeued += 1
+    print(json.dumps({"requeued": requeued, "skipped": skipped}))
+    return 0 if requeued or not args.task_id else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m app.cli")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -329,7 +377,18 @@ def main(argv: list[str] | None = None) -> int:
     box.add_argument("--tenant-id", required=True)
     box.add_argument("--address", required=True)
     box.add_argument("--display-name", help="the From name on replies")
+    dead = commands.add_parser("dlq", help="list or requeue dead-lettered jobs")
+    dead.add_argument("action", choices=["list", "requeue"])
+    dead.add_argument("--limit", type=int, default=50)
+    dead.add_argument("--task-id")
+    dead.add_argument("--all", action="store_true")
     args = parser.parse_args(argv)
+    if args.command == "dlq":
+        client = _redis_sync()
+        try:
+            return run_dlq(args, client)
+        finally:
+            client.close()
     if args.command == "email-mailbox":
         return asyncio.run(_run_email_mailbox(args))
     if args.command == "widget-site":
