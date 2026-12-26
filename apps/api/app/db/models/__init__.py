@@ -27,6 +27,7 @@ from app.db.models.runs import (
 )
 from app.db.models.tenancy import (
     ApiKey,
+    EmailMailbox,
     Permission,
     Role,
     RolePermission,
@@ -35,7 +36,7 @@ from app.db.models.tenancy import (
     UserRole,
     WidgetSite,
 )
-from app.db.models.tickets import Customer, Message, Ticket
+from app.db.models.tickets import Customer, EmailMessageId, Message, Ticket
 
 __all__ = [
     "ActionExecution",
@@ -46,6 +47,8 @@ __all__ = [
     "AuditLog",
     "Base",
     "Customer",
+    "EmailMailbox",
+    "EmailMessageId",
     "Escalation",
     "EvalRun",
     "Feedback",

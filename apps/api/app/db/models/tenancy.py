@@ -84,6 +84,19 @@ class WidgetSite(Base):
     created_at: Mapped[datetime] = created_at()
 
 
+class EmailMailbox(Base):
+    """An inbound address (support@acme.example) and the tenant its mail belongs to."""
+
+    __tablename__ = "email_mailboxes"
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    tenant_id: Mapped[uuid.UUID] = tenant_fk()
+    address: Mapped[str] = mapped_column(CITEXT, nullable=False, unique=True)
+    display_name: Mapped[str | None] = mapped_column(Text)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
+    created_at: Mapped[datetime] = created_at()
+
+
 class Role(Base):
     __tablename__ = "roles"
 

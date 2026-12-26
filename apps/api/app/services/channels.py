@@ -77,34 +77,40 @@ def _validate(inbound: InboundMessage) -> None:
 async def ingest(db: AsyncSession, tenant_id: uuid.UUID, inbound: InboundMessage) -> Ingested:
     """Adds the customer's message to its ticket, or opens one, in one transaction."""
     _validate(inbound)
+    async with db.begin():
+        return await ingest_in_tx(db, tenant_id, inbound)
+
+
+async def ingest_in_tx(db: AsyncSession, tenant_id: uuid.UUID, inbound: InboundMessage) -> Ingested:
+    """`ingest` inside the caller's transaction (the email channel adds its dedup to it)."""
+    _validate(inbound)
     message = NewMessage(
         sender_type="customer",
         body=inbound.body,
         attachments=inbound.attachments,
         metadata=inbound.metadata,
     )
-    async with db.begin():
-        existing = await _existing(db, tenant_id, inbound)
-        if existing is not None and existing.status != "closed":
-            added, queued = await tickets.add_in_tx(db, existing, message, None)
-            await tickets.reload(db, existing, added)
-            return Ingested(existing, added, created=False, run_queued=queued)
-        new = NewTicket(
-            channel=inbound.channel,
-            first_message=message,
-            customer=inbound.customer,
-            subject=inbound.subject or (existing.subject if existing else None),
-            external_ref=inbound.external_ref or (existing.external_ref if existing else None),
-            language=inbound.language,
-        )
-        opened = await tickets.create_in_tx(
-            db,
-            tenant_id,
-            new,
-            links_to=existing.id if existing is not None else None,
-            inherit_customer=existing.customer_id if existing is not None else None,
-        )
-        return Ingested(opened.ticket, opened.message, created=True, run_queued=True)
+    existing = await _existing(db, tenant_id, inbound)
+    if existing is not None and existing.status != "closed":
+        added, queued = await tickets.add_in_tx(db, existing, message, None)
+        await tickets.reload(db, existing, added)
+        return Ingested(existing, added, created=False, run_queued=queued)
+    new = NewTicket(
+        channel=inbound.channel,
+        first_message=message,
+        customer=inbound.customer,
+        subject=inbound.subject or (existing.subject if existing else None),
+        external_ref=inbound.external_ref or (existing.external_ref if existing else None),
+        language=inbound.language,
+    )
+    opened = await tickets.create_in_tx(
+        db,
+        tenant_id,
+        new,
+        links_to=existing.id if existing is not None else None,
+        inherit_customer=existing.customer_id if existing is not None else None,
+    )
+    return Ingested(opened.ticket, opened.message, created=True, run_queued=True)
 
 
 async def _existing(

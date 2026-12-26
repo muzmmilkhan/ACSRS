@@ -39,7 +39,7 @@ from sqlalchemy.sql import func
 
 from app.core.errors import Conflict, NotFound, Unprocessable
 from app.db.models import Customer, Message, Outbox, Ticket, TicketSummary, User
-from app.services import audit
+from app.services import audit, email_outbound
 from app.services.audit import Actor
 
 Status = Literal[
@@ -278,6 +278,8 @@ async def add_in_tx(
             await _set_status(db, ticket, "awaiting_customer", actor, "agent replied")
     ticket.updated_at = func.now()
     await db.flush()
+    if email_outbound.is_email_reply(ticket, message):
+        await email_outbound.queue_reply(db, ticket, message)  # same commit as the message
     return message, queued
 
 

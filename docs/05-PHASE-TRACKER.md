@@ -29,11 +29,11 @@
 | Phase | Name | Weeks | Tasks | Done | Progress | Status |
 |---|---|---|---|---|---|---|
 | 0 | Discovery & Foundations | W1–W2 | 11 | 11 | 100% | ✅ |
-| 1 | MVP – Co-pilot | W3–W12 | 43 | 11 | 26% | 🟨 |
+| 1 | MVP – Co-pilot | W3–W12 | 43 | 12 | 28% | 🟨 |
 | 2 | Autonomous Tier-1 | W13–W20 | 21 | 0 | 0% | ⬜ |
 | 3 | GA & Multi-Cloud | W21–W24 | 16 | 0 | 0% | ⬜ |
 | 4 | Optimise | W25+ | 7 | 0 | 0% | ⬜ |
-| **Total** | | | **98** | **22** | **22%** | |
+| **Total** | | | **98** | **23** | **23%** | |
 
 ### Milestones
 
@@ -91,7 +91,7 @@
 | P1-09 | Ticket & message services + ticket state machine | LLD §3.3, FR-INT-04 | BE | W5 | P1-02 | ✅ |
 | P1-10 | Ticket REST endpoints (create, list, detail, reply, takeover) | LLD §7.2, FR-INT-03 | BE | W6 | P1-09, P1-05 | ✅ |
 | P1-11 | Widget sessions, messages and WebSocket streaming via Redis pub/sub | LLD §7.2, §19, FR-INT-01 | BE | W6 | P1-09 | ✅ |
-| P1-12 | Inbound email webhook: HMAC check, threading, outbound adapter | FR-INT-02, LLD §17.1 | BE | W7 | P1-09 | ⬜ |
+| P1-12 | Inbound email webhook: HMAC check, threading, outbound adapter | FR-INT-02, LLD §17.1 | BE | W7 | P1-09 | ✅ |
 | P1-13 | Celery workers, queues, per-ticket lock, DLQ | LLD §18 | BE | W6 | P1-01 | ⬜ |
 
 ### E1.3 LLM Gateway & Guardrails
@@ -262,3 +262,4 @@ flowchart LR
 | 2026-12-26 | P1-09 ticket rules: takeover from any open status; when a person owns the ticket (`mode = human`) a customer reply goes back to `human_handling`, not the AI; a message after `closed` opens a new ticket linked to the old one (`tickets.follows_ticket_id`; later messages to the closed ticket follow the link); staff and API key changes to tickets are audited, AI and customer-driven ones are not. LLD §3.3 diagram updated | P1-09 | Repo owner |
 | 2026-12-26 | P1-10 ticket API: Idempotency-Key built now (both POSTs); PATCH changes status and assignee only (mode via takeover; AI hand-back and autopilot later); API-key messages are customer messages through ChannelService, and keys see public messages only; `POST /tickets` returns `status: new` and `run_queued`, `agent_run_id` comes with P1-24. Open: attachments accepted only as an empty list until an upload + malware-scan task exists (no task yet) | P1-10 | Repo owner |
 | 2026-12-26 | P1-11 widget: tenants identified by a public site key (`widget_sites`) checked against exact allowed origins, created by CLI (admin API/UI with P1-37); host-app `customer_jwt` deferred (sessions are anonymous; no task yet); `POST /widget/sessions/{sid}/handoff` deferred to P1-29; added `GET /widget/sessions/{sid}/messages` for reconnects and live push of staff public replies | P1-11 | Repo owner |
+| 2026-12-26 | P1-12 email: one provider-neutral signed JSON payload (HMAC-SHA256 over `{timestamp}.{body}`, per-provider adapters translate); recipient routing through an `email_mailboxes` table (CLI-managed) with one platform webhook secret; outbound replies queued as `send_email` on the outbox with SMTP and log backends (delivered once the P1-13 workers run); a thread reply joins a ticket only from the ticket customer's address, otherwise it opens a new ticket; attachments are metadata only (no task yet); known gap: the payload has no SPF/DKIM/DMARC result, so provider adapters must drop unauthenticated mail (an `auth_results` field can come with the first adapter) | P1-12 | Repo owner |

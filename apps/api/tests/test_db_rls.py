@@ -39,8 +39,14 @@ def load_migration(name: str) -> ModuleType:
 
 rls = load_migration("0002_row_level_security")
 # Later migrations that add a reference between tenant tables add its trigger too.
-LATER_REFS = load_migration("0007_ticket_threading").PARENT_REFS
-LATER_TABLES = load_migration("0008_widget_sites").TENANT_TABLES
+LATER_REFS = (
+    *load_migration("0007_ticket_threading").PARENT_REFS,
+    *load_migration("0009_email_channel").PARENT_REFS,
+)
+LATER_TABLES = (
+    *load_migration("0008_widget_sites").TENANT_TABLES,
+    *load_migration("0009_email_channel").TENANT_TABLES,
+)
 
 
 def tenant_tables() -> set[str]:

@@ -21,6 +21,7 @@ from app.api.v1.admin_api_keys import router as admin_api_keys_router
 from app.api.v1.audit import router as audit_router
 from app.api.v1.auth import jwks_router
 from app.api.v1.auth import router as auth_router
+from app.api.v1.channels_email import router as email_router
 from app.api.v1.tickets import router as tickets_router
 from app.api.v1.widget import router as widget_router
 from app.api.v1.widget import ws_router as widget_ws_router
@@ -164,6 +165,7 @@ def create_app(
     app.include_router(tickets_router, prefix=API_PREFIX)
     app.include_router(widget_router, prefix=API_PREFIX)
     app.include_router(widget_ws_router, prefix=API_PREFIX)
+    app.include_router(email_router, prefix=API_PREFIX)
     return app
 
 

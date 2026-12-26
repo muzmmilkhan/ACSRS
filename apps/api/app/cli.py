@@ -3,6 +3,7 @@
   uv run python -m app.cli bootstrap --tenant-name "Acme" --admin-email admin@acme.test
   uv run python -m app.cli audit-verify --tenant-id <uuid>   # exit 3 if the chain is broken
   uv run python -m app.cli widget-site --tenant-id <uuid> --name Shop --origin https://shop.example
+  uv run python -m app.cli email-mailbox --tenant-id <uuid> --address support@acme.example
 
 `bootstrap` creates a tenant and invites its first admin, so the first person can log in (staff
 accounts are invite-only, LLD §16.1). Later users are invited by that admin. It connects with
@@ -35,10 +36,11 @@ from app.core.security.rbac import ADMIN
 from app.core.security.sessions import SessionStore
 from app.db.models import Role, Tenant, User, UserRole
 from app.db.tenant import SET_TENANT
-from app.services import audit, widget
+from app.services import audit, email_inbound, widget
 from app.services.audit import SYSTEM_BOOTSTRAP, Actor
 
 CLI_WIDGET_SITE = Actor("system", "cli:widget-site")
+CLI_EMAIL_MAILBOX = Actor("system", "cli:email-mailbox")
 
 log = get_logger("app.cli")
 
@@ -241,6 +243,36 @@ async def _run_widget_site(args: argparse.Namespace) -> int:
     return 0
 
 
+async def _run_email_mailbox(args: argparse.Namespace) -> int:
+    try:
+        tenant_id = uuid.UUID(args.tenant_id)
+    except ValueError:
+        print("error: --tenant-id is not a UUID", file=sys.stderr)
+        return 1
+    engine = create_async_engine(_database_url())
+    try:
+        async with async_sessionmaker(engine)() as session, session.begin():
+            await _scope(session, tenant_id)  # email_mailboxes is FORCEd: scope this tenant
+            mailbox = await email_inbound.add_mailbox(
+                session,
+                tenant_id,
+                address=args.address,
+                display_name=args.display_name,
+                actor=CLI_EMAIL_MAILBOX,
+            )
+            address = mailbox.address
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    except SQLAlchemyError as exc:
+        print(f"error: database error ({type(exc).__name__}); nothing was changed", file=sys.stderr)
+        return 1
+    finally:
+        await engine.dispose()
+    print(f"mailbox: {address}")
+    return 0
+
+
 async def _run_audit_verify(args: argparse.Namespace) -> int:
     try:
         tenant_id = uuid.UUID(args.tenant_id)
@@ -293,7 +325,13 @@ def main(argv: list[str] | None = None) -> int:
     site.add_argument(
         "--origin", action="append", required=True, help="allowed origin; repeat for several"
     )
+    box = commands.add_parser("email-mailbox", help="route an inbound email address to a tenant")
+    box.add_argument("--tenant-id", required=True)
+    box.add_argument("--address", required=True)
+    box.add_argument("--display-name", help="the From name on replies")
     args = parser.parse_args(argv)
+    if args.command == "email-mailbox":
+        return asyncio.run(_run_email_mailbox(args))
     if args.command == "widget-site":
         return asyncio.run(_run_widget_site(args))
     if args.command == "bootstrap":

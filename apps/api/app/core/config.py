@@ -77,6 +77,22 @@ class Settings(BaseSettings):
     # Each WebSocket holds a pub/sub connection: bound the pool so a flood cannot exhaust Redis.
     redis_max_connections: int = Field(default=500, gt=0)
 
+    # Email channel (FR-INT-02, LLD §17.3). The inbound webhook is signed by the platform's
+    # provider adapter; the previous secret is accepted too while a rotation rolls out.
+    email_webhook_secret: SecretStr | None = None
+    email_webhook_previous_secret: SecretStr | None = None
+    email_webhook_tolerance_s: int = Field(default=300, gt=0)  # ±5 min against replays
+    email_webhook_max_bytes: int = Field(default=2_000_000, gt=0)
+    # Outbound: "log" records metadata only (dev); "smtp" sends (SES, Azure, SendGrid SMTP).
+    email_backend: Literal["log", "smtp"] = "log"
+    email_message_id_domain: str = "mail.acsrp.invalid"  # right side of our Message-IDs
+    smtp_host: str | None = None
+    smtp_port: int = Field(default=587, gt=0)
+    smtp_username: str | None = None
+    smtp_password: SecretStr | None = None
+    smtp_starttls: bool = True
+    smtp_timeout_s: float = Field(default=10.0, gt=0)
+
     # Paths to the RFC 7807 problem types.
     error_type_base: str = "https://acsrp.dev/errors/"
 
@@ -84,6 +100,17 @@ class Settings(BaseSettings):
     @classmethod
     def _lowercase(cls, value: object) -> object:
         return value.lower() if isinstance(value, str) else value  # LOG_LEVEL=INFO is common
+
+    @field_validator("email_webhook_secret", "email_webhook_previous_secret", mode="before")
+    @classmethod
+    def _webhook_secret(cls, value: object) -> object:
+        raw = value.get_secret_value() if isinstance(value, SecretStr) else value
+        if isinstance(raw, str):
+            if not raw.strip():
+                return None  # EMAIL_WEBHOOK_SECRET= in a template means "not configured"
+            if len(raw.strip()) < 16:
+                raise ValueError("webhook secrets need at least 16 characters")
+        return value
 
     @property
     def is_prod(self) -> bool:

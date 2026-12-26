@@ -155,6 +155,26 @@ Index(
 )
 
 
+class EmailMessageId(Base):
+    """Every Message-ID seen or sent, and its ticket: threading and inbound dedup (P1-12)."""
+
+    __tablename__ = "email_message_ids"
+    __table_args__ = (
+        PrimaryKeyConstraint("tenant_id", "message_id"),
+        CheckConstraint(in_list("direction", "in", "out"), name="direction"),
+        Index("ix_email_message_ids_ticket", "ticket_id"),
+    )
+
+    tenant_id: Mapped[uuid.UUID] = tenant_fk()
+    message_id: Mapped[str] = mapped_column(Text, nullable=False)
+    ticket_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("tickets.id", ondelete="CASCADE"), nullable=False
+    )
+    mailbox_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("email_mailboxes.id"))
+    direction: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = created_at()
+
+
 class Message(Base):
     """Partitioned by month on created_at; the primary key includes the partition key."""
 

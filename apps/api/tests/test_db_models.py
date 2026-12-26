@@ -23,7 +23,7 @@ API_DIR = Path(__file__).resolve().parents[1]
 LLD = API_DIR.parents[1] / "docs" / "04-LLD.md"
 VERSIONS = API_DIR / "app" / "db" / "migrations" / "versions"
 # Migrations that create tables: the core schema, then tables added later.
-TABLE_MIGRATIONS = ("0001_core_schema.py", "0008_widget_sites.py")
+TABLE_MIGRATIONS = ("0001_core_schema.py", "0008_widget_sites.py", "0009_email_channel.py")
 
 # LLD §4.3: every table with tenant data has a non-null tenant_id.
 TENANT_TABLES = {
@@ -31,7 +31,7 @@ TENANT_TABLES = {
     "proposed_actions", "approval_requests", "action_executions", "escalations",
     "ticket_summaries", "memory_facts", "memory_episodes", "kb_sources", "kb_documents",
     "kb_chunks", "feedback", "audit_log", "policies", "message_templates", "outbox",
-    "widget_sites",
+    "widget_sites", "email_mailboxes", "email_message_ids",
 }  # fmt: skip
 
 

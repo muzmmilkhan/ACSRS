@@ -181,6 +181,7 @@ UNGATED = {
     ("POST", f"{API_PREFIX}/widget/sessions"),  # public: site key + Origin, rate-limited
     ("POST", f"{API_PREFIX}/widget/sessions/{{sid}}/messages"),  # widget session
     ("GET", f"{API_PREFIX}/widget/sessions/{{sid}}/messages"),  # widget session
+    ("POST", f"{API_PREFIX}/channels/email/inbound"),  # provider HMAC signature (§17.3)
 }
 # WebSockets authenticate inside the handler (first message), so the route check cannot see it.
 WEBSOCKETS = {f"{API_PREFIX}/ws/widget/{{sid}}"}  # widget session (first message)

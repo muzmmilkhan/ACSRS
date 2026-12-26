@@ -5,7 +5,7 @@
 | Field | Value |
 |---|---|
 | Document ID | ACSRP-LLD-001 |
-| Version | 1.8 |
+| Version | 1.9 |
 | Status | Draft for Review |
 | Date | 2026-12-26 |
 | Owner | Engineering Leads (Backend, AI, Frontend, Platform) |
@@ -22,6 +22,7 @@
 | 1.6 | 2026-12-26 | Engineering Leads | Tickets (P1-09): takeover and human-mode edges in the state machine and its implementation note (§3.3); `ix_tickets_external_ref` for threading and `tickets.follows_ticket_id` for closed-ticket follow-ups (§4.2) |
 | 1.7 | 2026-12-26 | Engineering Leads | Ticket API (P1-10): implementation note under §7.2 (staff vs API key behaviour, PATCH scope, idempotency); `POST /tickets` response matches the services (§7.3) |
 | 1.8 | 2026-12-26 | Engineering Leads | Chat widget (P1-11): `widget_sites` table (§4.2, §4.3), `ws:session:{sid}` and the widget session fields (§5), `GET /widget/sessions/{sid}/messages` and the widget implementation note (§7.2), widget sessions (§16.2), streaming filter (§19) |
+| 1.9 | 2026-12-26 | Engineering Leads | Email channel (P1-12): `email_mailboxes` and `email_message_ids` tables (§4.2, §4.3), email webhook implementation note (§7.2), email outbound (§19) |
 
 ---
 
@@ -262,6 +263,16 @@ CREATE TABLE widget_sites (
   created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+-- Inbound email addresses (P1-12, migration 0009): recipient address -> tenant.
+CREATE TABLE email_mailboxes (
+  id           UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  tenant_id    UUID NOT NULL REFERENCES tenants(id),
+  address      CITEXT NOT NULL UNIQUE,          -- support@acme.example
+  display_name TEXT,
+  enabled      BOOLEAN NOT NULL DEFAULT true,
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
 -- ===== Customers =====
 CREATE TABLE customers (
   id             UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -314,6 +325,17 @@ CREATE TABLE tickets (
 CREATE INDEX ix_tickets_tenant_status ON tickets (tenant_id, status, severity, created_at DESC);
 CREATE INDEX ix_tickets_customer ON tickets (customer_id, created_at DESC);
 CREATE INDEX ix_tickets_external_ref ON tickets (tenant_id, channel, external_ref) WHERE external_ref IS NOT NULL;  -- threading (P1-09)
+-- Every Message-ID seen or sent and its ticket (P1-12): threading and inbound dedup.
+CREATE TABLE email_message_ids (
+  tenant_id   UUID NOT NULL REFERENCES tenants(id),
+  message_id  TEXT NOT NULL,                  -- without angle brackets
+  ticket_id   UUID NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
+  mailbox_id  UUID REFERENCES email_mailboxes(id),
+  direction   TEXT NOT NULL CHECK (direction IN ('in','out')),
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (tenant_id, message_id)
+);
+CREATE INDEX ix_email_message_ids_ticket ON email_message_ids (ticket_id);
 CREATE INDEX ix_tickets_follows ON tickets (follows_ticket_id) WHERE follows_ticket_id IS NOT NULL;  -- follow-ups (P1-09)
 
 CREATE TABLE messages (
@@ -610,7 +632,8 @@ Every table that holds tenant data has `tenant_id NOT NULL` and row-level securi
 -- users, api_keys, customers, tickets, messages, agent_runs, agent_steps,
 -- proposed_actions, approval_requests, action_executions, escalations,
 -- ticket_summaries, memory_facts, memory_episodes, kb_sources, kb_documents,
--- kb_chunks, feedback, audit_log, policies, message_templates, outbox, widget_sites
+-- kb_chunks, feedback, audit_log, policies, message_templates, outbox, widget_sites,
+-- email_mailboxes, email_message_ids
 DO $$
 DECLARE t text;
 BEGIN
@@ -807,6 +830,14 @@ The checkpoint tables have no `tenant_id`, so RLS cannot protect them. They are 
 - `WS /ws/widget/{sid}`: the first frame must be a text frame `{"type":"auth","token":...}` (≤ 1 KB) within 5 s and the `Origin` must be the session's; close codes `4401` (bad or expired session), `4403` (origin), `4429` (too many connects from the IP, or 3 sockets already open for the session), `1011` (no Redis). It sends `ready`, then the ticket's events filtered for customers (§19), `resync` when the conversation moved to a follow-up ticket, and `ping` every 25 s while renewing the session. Events published between a move and the new subscription are not replayed: the widget refetches history on `ready` and `resync`. Malformed events are logged and skipped. Failed session checks (REST) count per IP like bad API keys. The Redis pool is bounded (`REDIS_MAX_CONNECTIONS`, default 500) because each socket holds a pub/sub connection.
 - CORS: `/api/v1/widget/*` answers any origin without credentials (bearer tokens, no cookies); the origin checks above decide who may use a site. Other paths keep the same-origin default.
 - `POST /widget/sessions/{sid}/handoff` ("Talk to a human", RULE-09) is built with escalation (P1-29).
+
+**Email webhook, implementation (P1-12):** `app/api/v1/channels_email.py`, `app/services/email_inbound.py`, `app/services/email_outbound.py`.
+- `POST /channels/email/inbound` takes one provider-neutral JSON message: `recipient`, `message_id`, `in_reply_to`, `references[]`, `from`, `from_name`, `subject`, `text`, `html`, `headers{}`, `attachments[]` (metadata only: `filename`, `content_type`, `size_bytes`; files come with the attachments work, no task yet), `received_at`. A small adapter per provider (SES, SendGrid, Mailgun) translates its format into this one and signs it. The payload carries no SPF/DKIM/DMARC result, so the adapter must drop mail that fails them: threading trusts `From` (below).
+- Signature: `X-ACSRP-Timestamp` (Unix seconds) and `X-ACSRP-Signature: v1=<hex HMAC-SHA256 of "{timestamp}.{raw body}">`, ±300 s (§17.1). One platform secret (`EMAIL_WEBHOOK_SECRET`, ≥ 16 characters; blank means not configured); `EMAIL_WEBHOOK_PREVIOUS_SECRET` is also accepted while rotating. No secret configured gives `503`; a bad signature `401`; a body over 2 MB `413`; an invalid payload `422`.
+- Routing: `email_mailboxes` maps the recipient address (CITEXT, unique across tenants) to its tenant through `email_find_mailbox` (migration `0009`, SECURITY DEFINER as `auth_lookup`). Mailboxes are added with `python -m app.cli email-mailbox --tenant-id ... --address ...` (audited `email_mailbox.created`). An unknown or disabled mailbox, or a tenant in another region, gives `200 {"status":"ignored"}` so the provider does not retry.
+- Answers are `200 {"status": "created"|"added"|"duplicate"|"ignored", "ticket_id", "reason"}`. A `Message-ID` already in `email_message_ids` is a `duplicate` (provider retries), checked under an advisory lock. Auto-replies (`Auto-Submitted` other than `no` or empty, `Precedence: bulk/junk/list/auto_reply`, `X-Autoreply`, mailer-daemon/postmaster senders) and messages with no text are `ignored`.
+- Threading: `In-Reply-To`, then `References` newest first, are looked up in `email_message_ids` (ours and the customer's); failing that, a `[#<number>]` subject tag on an email ticket. A match joins the ticket only if `From` is the ticket customer's email (case-insensitive); otherwise the message opens a new ticket, so a forwarded thread cannot write into someone else's ticket. A reply to a closed ticket opens a linked follow-up (§3.2). The body is the text part (else the HTML as text) with the quoted history cut, ≤ 100 000 characters.
+- Outbound: a public staff or AI reply on an email ticket answers from the mailbox the customer last wrote to (else the tenant's only enabled mailbox; with none, nothing is queued and `email.not_queued` is logged). It records a new `Message-ID` in `email_message_ids` (`out`) and writes `send_email` to the outbox (`queue:notify`, §18) in the same transaction. The notify worker (P1-13) builds the mail from that mailbox; subject and display name are folded to one line and capped, `To` must be a plain address, and a mail that still cannot be encoded is dropped (`email.unsendable`), not retried: `In-Reply-To` and `References` from the thread, subject `Re: <subject> [#<number>]`, `Auto-Submitted: auto-generated` on AI replies. Backends: `EMAIL_BACKEND=log` (development, records no content) or `smtp` (`SMTP_HOST`, `SMTP_PORT`, STARTTLS, optional login).
 
 **Ticket endpoints, implementation (P1-10):** `app/api/v1/tickets.py`, over TicketService and ChannelService (§3.2).
 - Staff and API keys share the routes. A staff message is an agent reply (`public`) or note (`internal`), sent as that user. An API key's message is the customer's next message: it goes through ChannelService, so the status rules of §3.3 apply (an AI run may be queued) and a closed ticket gets a linked follow-up. API keys post public messages only and see public messages only; staff see internal notes.
@@ -1949,7 +1980,7 @@ Responses include `X-RateLimit-Limit`, `X-RateLimit-Remaining` and `Retry-After`
 - The API WebSocket endpoint subscribes and forwards to authorised clients. A heartbeat runs every 25 s.
 - Widget clients (P1-11) get only `token` (`text`), `message.completed` (public messages: `message_id`, `body`, `sender_type`, `created_at`, `citations`), `status` (`status`, only the known ticket statuses) and `escalated` (no data); `approval.pending` and unknown events stay staff-only. A staff member's public reply (`POST /tickets/{id}/messages`) is published as `message.completed`, so it reaches the widget live. Pub/sub is best effort; the widget catches up from `GET /widget/sessions/{sid}/messages`.
 - The dashboard subscribes to `ws:tenant:{tid}:events` for inbox and approval updates.
-- Email channel: no streaming; the complete reply is sent through the email adapter, threaded with `In-Reply-To`.
+- Email channel: no streaming; the complete reply is sent through the email adapter, threaded with `In-Reply-To`. Replies go through the outbox to the notify worker (§7.2, P1-12).
 
 ---
 
