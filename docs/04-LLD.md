@@ -5,7 +5,7 @@
 | Field | Value |
 |---|---|
 | Document ID | ACSRP-LLD-001 |
-| Version | 1.3 |
+| Version | 1.4 |
 | Status | Draft for Review |
 | Date | 2026-12-26 |
 | Owner | Engineering Leads (Backend, AI, Frontend, Platform) |
@@ -17,6 +17,7 @@
 |---|---|---|---|
 | 1.2 | 2026-12-25 | Engineering Leads | Architecture sign-off baseline |
 | 1.3 | 2026-12-26 | Engineering Leads | Phase 1 implementation notes (P1-02 to P1-06): DB roles and RLS details (§4.3), Redis auth keys (§5), auth endpoints and API key list/revoke (§7.1, §7.2), staff auth (§16.1), RBAC implementation (§16.3, §16.4), API keys and the unique `api_keys.key_prefix` (§4.2, §17.1), config (§24) |
+| 1.4 | 2026-12-26 | Engineering Leads | Rate limiting (P1-07): per-endpoint auth limits, a failed API key limit, implementation note (§17.2); rate-limit settings and `FORWARDED_ALLOW_IPS` (§24) |
 
 ---
 
@@ -1827,7 +1828,8 @@ def ensure_can_decide(p: Principal, required_role: str, amount_usd: Decimal | No
 | Staff user | 600 req/min |
 | API key | configurable (default 600 req/min) |
 | Tenant LLM tokens | daily budget (e.g., 20M tokens) |
-| Auth endpoints per IP | 10/min |
+| Auth endpoints per IP | 10/min per endpoint |
+| Failed API key authentications per IP | 30/min: malformed or unknown keys per IP (then `429` before the lookup); wrong secrets per key and IP (counted before argon2) |
 
 ```lua
 -- rate_limit.lua  KEYS[1]=key  ARGV: now_ms, window_ms, limit, member
@@ -1840,6 +1842,8 @@ return {1, count + 1}
 ```
 
 Responses include `X-RateLimit-Limit`, `X-RateLimit-Remaining` and `Retry-After`. A limited request returns `429`.
+
+**Implementation (P1-07):** `app/core/rate_limit.py` runs the script above, extended to return the oldest entry when refusing (so `Retry-After` is exact) and to check without recording (`peek`). Keys are `rl:{scope}:{id}:{window}` (§5): `user`, `api_key`, `auth_ip` (`{endpoint}:{ip}`: nonce, exchange, refresh, logout) and `auth_fail_ip`. Staff and API key limits are counted after authentication; logout skips the staff limit so a session can always be ended. The failure limit covers API keys only, where a check costs a database lookup or argon2: malformed and unknown keys count per IP, and an IP over the limit gets `429` before the lookup; an uncached secret check is recorded per (key, IP) before argon2 runs and forgotten when the secret is right, so a burst cannot outrun the limit and an attacker guessing at a key locks out only their own IP. Access tokens, revoked and expired keys, and refresh or exchange failures are not counted (checking a token is cheap and expiry is routine; the auth endpoints have their own per-IP limits). Time comes from Redis (`TIME`), so instances with skewed clocks agree. A ZSET holds one entry per request in the window, so a key allowed 10,000/min can use about 1 MB; the TTL bounds it. Headers carry the most restrictive limit of the request (added by the request middleware, so routes returning a `Response` get them too). If Redis is unreachable the limiter fails open and logs `rate_limit.unavailable` (token checks still fail closed). The widget limits are enforced with the widget endpoints (P1-11) and the tenant LLM token budget with the LLM gateway; there is no tenant-wide request cap (FR-ADM-03's tenant scope is the token budget).
 
 ---
 
@@ -2076,6 +2080,8 @@ reviewed rather than done.
 | `JWT_SIGNING_KEY` / `JWT_SIGNING_KEY_ID` | PEM (secret) / `2026-12` | RS256 signing key and its `kid`; KMS reference (`kms://...`) once KMS signing lands |
 | `JWT_PREVIOUS_PUBLIC_KEY` / `JWT_PREVIOUS_KEY_ID` | PEM / `2026-09` | Previous key, kept in JWKS for 90 days after rotation |
 | `ACCESS_TOKEN_TTL_S` / `REFRESH_TOKEN_TTL_S` | `900` / `604800` | Token lifetimes |
+| `RATE_LIMIT_STAFF_PER_MIN` / `RATE_LIMIT_AUTH_IP_PER_MIN` / `RATE_LIMIT_AUTH_FAIL_IP_PER_MIN` | `600` / `10` / `30` | Rate limits (§17.2); API keys carry their own |
+| `FORWARDED_ALLOW_IPS` | `127.0.0.1` | Read by the server (uvicorn), not the app: the load balancer's address range, so client IPs come from `X-Forwarded-For`. Must be set in every cloud deployment, or all clients share one per-IP bucket |
 | `MCP_SERVERS` | `crm=https://mcp-crm:8080/mcp,...` | MCP registry |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | `http://otel-collector:4317` | Telemetry |
 | `LANGFUSE_HOST` / keys | | LLM tracing |

@@ -15,6 +15,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.core.errors import PROBLEM_JSON
 from app.core.logging import get_logger
+from app.core.rate_limit import STATE_KEY as RATE_LIMIT_STATE
 
 REQUEST_ID_HEADER = "x-request-id"
 _VALID_ID = re.compile(r"[A-Za-z0-9._-]{8,64}")
@@ -30,6 +31,7 @@ class RequestContextMiddleware:
       in the response header, including on 500 responses.
     - Turns an unhandled exception into an RFC 7807 500 without internal detail, and logs it
       once with the request context (the server then logs nothing extra).
+    - Adds X-RateLimit-* headers from the request's rate-limit decision (LLD §17.2).
     - Logs method, route template, status and latency. Never bodies, query strings or raw
       paths of unmatched routes (they can carry IDs or PII).
     """
@@ -60,6 +62,12 @@ class RequestContextMiddleware:
                 status = message["status"]
                 headers = list(message.get("headers", []))
                 headers.append((REQUEST_ID_HEADER.encode(), request_id.encode()))
+                decision = scope["state"].get(RATE_LIMIT_STATE)
+                present = {k.lower() for k, _ in headers}
+                if decision is not None and b"x-ratelimit-limit" not in present:
+                    headers.extend(
+                        (k.lower().encode(), v.encode()) for k, v in decision.headers().items()
+                    )
                 message["headers"] = headers
             await send(message)
 

@@ -66,8 +66,14 @@ class Conflict(AppError):
 class RateLimited(AppError):
     status, slug, title = 429, "rate-limited", "Too Many Requests"
 
-    def __init__(self, detail: str | None = None, *, retry_after_s: int) -> None:
-        super().__init__(detail, headers={"Retry-After": str(retry_after_s)})
+    def __init__(
+        self,
+        detail: str | None = None,
+        *,
+        retry_after_s: int,
+        headers: dict[str, str] | None = None,
+    ) -> None:
+        super().__init__(detail, headers={**(headers or {}), "Retry-After": str(retry_after_s)})
 
 
 class ServiceUnavailable(AppError):

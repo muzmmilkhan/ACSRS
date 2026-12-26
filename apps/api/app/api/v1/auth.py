@@ -21,7 +21,13 @@ from typing import Annotated
 from fastapi import APIRouter, Cookie, Depends, Header, Request, Response
 from sqlalchemy import select
 
-from app.api.deps import CurrentPrincipal, Principal, TenantDB, get_principal
+from app.api.deps import (
+    CurrentPrincipal,
+    Principal,
+    TenantDB,
+    authenticate_staff,
+    limit_auth_endpoint,
+)
 from app.core.config import Settings
 from app.core.errors import AuthError, Forbidden, NotFound, ServiceUnavailable
 from app.core.security.sessions import NONCE_TTL_S, SessionStore
@@ -81,7 +87,9 @@ def _require_fetch(x_requested_with: str | None) -> None:
         raise Forbidden("Missing X-Requested-With header")
 
 
-@router.post("/auth/nonce", response_model=NonceOut)
+@router.post(
+    "/auth/nonce", response_model=NonceOut, dependencies=[Depends(limit_auth_endpoint("nonce"))]
+)
 async def start_login(
     response: Response, service: Annotated[AuthService, Depends(auth_service)]
 ) -> NonceOut:
@@ -99,7 +107,11 @@ async def start_login(
     return NonceOut(nonce=nonce)
 
 
-@router.post("/auth/token/exchange", response_model=TokenOut)
+@router.post(
+    "/auth/token/exchange",
+    response_model=TokenOut,
+    dependencies=[Depends(limit_auth_endpoint("exchange"))],
+)
 async def exchange(
     body: ExchangeIn,
     request: Request,
@@ -112,7 +124,9 @@ async def exchange(
     return _respond(response, request.app.state.settings, issued)
 
 
-@router.post("/auth/refresh", response_model=TokenOut)
+@router.post(
+    "/auth/refresh", response_model=TokenOut, dependencies=[Depends(limit_auth_endpoint("refresh"))]
+)
 async def refresh(
     request: Request,
     response: Response,
@@ -135,12 +149,12 @@ async def optional_principal(request: Request) -> Principal | None:
     if not request.headers.get("authorization"):
         return None
     try:
-        return await get_principal(request)
+        return await authenticate_staff(request, count=False)  # logout always works
     except AuthError:
         return None  # expired or revoked: the refresh cookie can still end the session
 
 
-@router.post("/auth/logout", status_code=204)
+@router.post("/auth/logout", status_code=204, dependencies=[Depends(limit_auth_endpoint("logout"))])
 async def do_logout(
     principal: Annotated[Principal | None, Depends(optional_principal)],
     sessions: Annotated[SessionStore, Depends(session_store)],

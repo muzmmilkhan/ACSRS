@@ -330,7 +330,7 @@ def test_busy_verifier_answers_503_with_retry_after() -> None:
     token, _ = d.add()
 
     class Busy(ApiKeyAuthenticator):
-        async def authenticate(self, token: str, now: datetime | None = None) -> ApiKeyRecord:
+        async def verify(self, found: Any) -> ApiKeyRecord:
             from app.core.security.api_keys import VerifierBusy
 
             raise VerifierBusy

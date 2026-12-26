@@ -24,6 +24,7 @@ from app.core.config import Settings, get_settings
 from app.core.errors import install_error_handlers
 from app.core.logging import configure_logging, get_logger
 from app.core.middleware import RequestContextMiddleware
+from app.core.rate_limit import RateLimiter
 from app.core.security.api_keys import ApiKeyAuthenticator
 from app.core.security.keys import KeyConfigError, KeySet, load_keyset
 from app.core.security.oidc import OidcVerifier
@@ -65,6 +66,7 @@ def _configure_auth(app: FastAPI, settings: Settings, keyset: KeySet | None, log
         if app.state.redis is not None
         else None
     )
+    app.state.rate_limiter = RateLimiter(app.state.redis) if app.state.redis is not None else None
     app.state.api_keys = (
         ApiKeyAuthenticator(PostgresApiKeyDirectory(app.state.db_sessionmaker))
         if app.state.db_sessionmaker is not None

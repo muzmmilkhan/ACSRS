@@ -29,11 +29,11 @@
 | Phase | Name | Weeks | Tasks | Done | Progress | Status |
 |---|---|---|---|---|---|---|
 | 0 | Discovery & Foundations | W1–W2 | 11 | 11 | 100% | ✅ |
-| 1 | MVP – Co-pilot | W3–W12 | 43 | 6 | 14% | 🟨 |
+| 1 | MVP – Co-pilot | W3–W12 | 43 | 7 | 16% | 🟨 |
 | 2 | Autonomous Tier-1 | W13–W20 | 21 | 0 | 0% | ⬜ |
 | 3 | GA & Multi-Cloud | W21–W24 | 16 | 0 | 0% | ⬜ |
 | 4 | Optimise | W25+ | 7 | 0 | 0% | ⬜ |
-| **Total** | | | **98** | **17** | **17%** | |
+| **Total** | | | **98** | **18** | **18%** | |
 
 ### Milestones
 
@@ -81,7 +81,7 @@
 | P1-04 | OIDC token exchange, access JWT, refresh rotation, revocation | LLD §16.1, FR-ADM-01 | BE | W4 | P1-02 | ✅ |
 | P1-05 | RBAC: seed roles/permissions, `require()` dependency | LLD §16.3–16.4, BR-22 | BE | W4 | P1-04 | ✅ |
 | P1-06 | API keys (argon2id, prefix lookup, scopes) | LLD §17.1 | BE | W5 | P1-05 | ✅ |
-| P1-07 | Redis sliding-window rate limiter + rate-limit headers | LLD §17.2, FR-ADM-03 | BE | W5 | P1-01 | ⬜ |
+| P1-07 | Redis sliding-window rate limiter + rate-limit headers | LLD §17.2, FR-ADM-03 | BE | W5 | P1-01 | ✅ |
 | P1-08 | Hash-chained, append-only audit log service | LLD §4.2, BR-23 | BE | W5 | P1-02 | ⬜ |
 
 ### E1.2 Intake & Workers
@@ -257,3 +257,4 @@ flowchart LR
 | 2026-12-26 | Staff accounts are invite-only: a tenant admin creates the user first, the first login with a verified email binds the IdP subject, and logging in never creates users. One platform IdP (`OIDC_ISSUER`); an email invited to several tenants picks one with `tenant_id`. LLD §16.1 | P1-04 | Repo owner |
 | 2026-12-26 | P1-05 includes a bootstrap command (`python -m app.cli bootstrap`) that creates a tenant and invites its first admin, since login is invite-only. The backend `/admin/users` endpoints (invite, set roles, disable; must bump `permsver`) have no tracker task yet; P1-37 is frontend only. Bootstrap writes no audit row yet; P1-08 adds one | P1-05 | Repo owner |
 | 2026-12-26 | P1-06 adds list (`GET`) and revoke (`DELETE /admin/api-keys/{id}`) next to create, and limits API key scopes to the `service` role's permissions (no admin, approval or privacy permissions on keys) | P1-06 | Repo owner |
+| 2026-12-26 | P1-07: auth endpoint limits are 10/min per IP per endpoint (not shared); a new 30/min limit on failed API key authentications (malformed/unknown keys per IP, wrong secrets per key and IP; after review, access tokens and expired or revoked credentials are not counted, so shared office IPs are not locked out); the limiter fails open when Redis is down; no tenant-wide request cap (FR-ADM-03's tenant scope is the LLM token budget). Deployments must set `FORWARDED_ALLOW_IPS` | P1-07 | Repo owner |

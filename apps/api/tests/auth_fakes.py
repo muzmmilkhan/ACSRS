@@ -15,6 +15,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi import FastAPI
 
 from app.core.config import Settings
+from app.core.rate_limit import RateLimiter
 from app.core.security.keys import KeySet, generate_test_keyset
 from app.core.security.oidc import OidcVerifier
 from app.core.security.sessions import SessionStore
@@ -144,6 +145,7 @@ def auth_app(*, settings: Settings | None = None) -> AuthApp:
     idp, directory = FakeIdp(), FakeDirectory()
     app.state.redis = redis
     app.state.sessions = SessionStore(redis, refresh_ttl_s=settings.refresh_token_ttl_s)
+    app.state.rate_limiter = RateLimiter(redis)
     app.state.tenant_regions = regions
     app.state.auth_service = AuthService(
         oidc=idp.verifier(),

@@ -45,6 +45,19 @@ _TOKEN = re.compile(rf"acsrp_([{PREFIX_ALPHABET}]{{{PREFIX_LEN}}})_([A-Za-z0-9_-
 class InvalidApiKey(Exception):
     """The key is malformed, unknown, revoked, expired or wrong. Callers answer 401."""
 
+    @property
+    def reason(self) -> str:
+        return str(self)
+
+
+@dataclass(frozen=True)
+class Found:
+    """A live key whose secret is still to be checked (ApiKeyAuthenticator.verify)."""
+
+    record: ApiKeyRecord
+    secret: str
+    digest: bytes  # SHA-256 of the presented token
+
 
 class VerifierBusy(Exception):
     """Every verification slot stayed taken for `verify_wait_s`. Callers answer 503."""
@@ -120,6 +133,11 @@ class ApiKeyAuthenticator:
         self._slots = asyncio.Semaphore(max_concurrent_verifications or os.cpu_count() or 2)
 
     async def authenticate(self, token: str, now: datetime | None = None) -> ApiKeyRecord:
+        found = await self.find(token, now)
+        return await self.verify(found)
+
+    async def find(self, token: str, now: datetime | None = None) -> Found:
+        """The live key the token names. InvalidApiKey: malformed, unknown, revoked, expired."""
         parsed = parse(token)
         if parsed is None:
             raise InvalidApiKey("malformed")
@@ -136,7 +154,15 @@ class ApiKeyAuthenticator:
         if record.expires_at is not None and record.expires_at <= now:
             raise InvalidApiKey("expired")
 
-        digest = hashlib.sha256(token.encode()).digest()
+        return Found(record, secret, hashlib.sha256(token.encode()).digest())
+
+    def is_verified(self, found: Found) -> bool:
+        """True if this exact token was verified recently (no argon2 needed)."""
+        return self._cached((found.record.key_id, found.record.key_hash), found.digest)
+
+    async def verify(self, found: Found) -> ApiKeyRecord:
+        """Checks the secret (cached or argon2id). InvalidApiKey('wrong secret'), VerifierBusy."""
+        record, secret, digest = found.record, found.secret, found.digest
         cache_key = (record.key_id, record.key_hash)
         if self._cached(cache_key, digest):
             return record

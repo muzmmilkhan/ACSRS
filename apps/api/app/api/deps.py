@@ -19,11 +19,14 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings
-from app.core.errors import AuthError, Forbidden, ServiceUnavailable
+from app.core.errors import AuthError, Forbidden, RateLimited, ServiceUnavailable
 from app.core.logging import get_logger
+from app.core.rate_limit import Limit, RateLimiter, refuse, remember
 from app.core.security import rbac
 from app.core.security.api_keys import (
     ApiKeyAuthenticator,
+    ApiKeyRecord,
+    Found,
     InvalidApiKey,
     VerifierBusy,
     is_api_key,
@@ -74,6 +77,58 @@ def _unauthorized() -> AuthError:
     return AuthError(headers={"WWW-Authenticate": "Bearer"})
 
 
+def client_ip(request: Request) -> str:
+    # The server resolves X-Forwarded-For from trusted proxies only (FORWARDED_ALLOW_IPS).
+    return request.client.host if request.client else "unknown"
+
+
+async def enforce(request: Request, limit: Limit, subject: str) -> None:
+    """Counts this request against `limit`; 429 when over it (LLD §17.2)."""
+    limiter: RateLimiter | None = request.app.state.rate_limiter
+    if limiter is None:
+        return
+    decision = await limiter.hit(limit, subject)
+    if decision is None:
+        return  # Redis down: fail open
+    if not decision.allowed:
+        log.info("rate_limit.exceeded", scope=limit.scope)
+        raise refuse(decision, "Rate limit exceeded")
+    remember(request.state, decision)
+
+
+def _failure_limit(request: Request) -> Limit:
+    settings: Settings = request.app.state.settings
+    return Limit("auth_fail_ip", settings.rate_limit_auth_fail_ip_per_min)
+
+
+async def _guard_bad_keys(request: Request) -> None:
+    """429 before the key lookup if this IP sent too many malformed or unknown keys."""
+    limiter: RateLimiter | None = request.app.state.rate_limiter
+    if limiter is None:
+        return
+    decision = await limiter.peek(_failure_limit(request), client_ip(request))
+    if decision is not None and not decision.allowed:
+        log.info("rate_limit.exceeded", scope="auth_fail_ip")
+        raise refuse(decision, "Too many failed authentications")
+
+
+async def _count_bad_key(request: Request) -> None:
+    limiter: RateLimiter | None = request.app.state.rate_limiter
+    if limiter is not None:
+        await limiter.hit(_failure_limit(request), client_ip(request))
+
+
+def limit_auth_endpoint(endpoint: str) -> Callable[[Request], Awaitable[None]]:
+    """Route dependency: `rate_limit_auth_ip_per_min` per client IP for this auth endpoint."""
+
+    async def dependency(request: Request) -> None:
+        settings: Settings = request.app.state.settings
+        limit = Limit("auth_ip", settings.rate_limit_auth_ip_per_min)
+        await enforce(request, limit, f"{endpoint}:{client_ip(request)}")
+
+    return dependency
+
+
 def _bearer(request: Request) -> str:
     scheme, _, credentials = request.headers.get("authorization", "").partition(" ")
     credentials = credentials.strip()
@@ -84,6 +139,11 @@ def _bearer(request: Request) -> str:
 
 async def get_principal(request: Request) -> Principal:
     """The staff user behind an access token. API keys are refused here (401)."""
+    return await authenticate_staff(request, count=True)
+
+
+async def authenticate_staff(request: Request, *, count: bool) -> Principal:
+    """get_principal; `count=False` skips the staff rate limit (logout must always work)."""
     if (cached := getattr(request.state, "principal", None)) is not None:
         return cached  # type: ignore[no-any-return]
     tokens: AccessTokens | None = request.app.state.access_tokens
@@ -91,6 +151,8 @@ async def get_principal(request: Request) -> Principal:
     if tokens is None or sessions is None:
         raise ServiceUnavailable("Authentication is not configured")
     credentials = _bearer(request)
+    # Access tokens are not counted as failures: checking one is cheap, forging one is not
+    # feasible, and expired tokens are routine (counting them locked out shared office IPs).
     try:
         claims = tokens.verify(credentials)
     except InvalidToken as exc:
@@ -106,6 +168,10 @@ async def get_principal(request: Request) -> Principal:
     # Logged out, session revoked or ended, or roles changed since issue.
     if revoked or claims.perms_ver < perms_ver:
         raise _unauthorized()
+    if count:
+        settings: Settings = request.app.state.settings
+        limit = Limit("user", settings.rate_limit_staff_per_min)
+        await enforce(request, limit, str(claims.user_id))
     principal = Principal.from_claims(claims)
     request.state.principal = principal
     structlog.contextvars.bind_contextvars(user_id=str(claims.user_id))
@@ -116,20 +182,31 @@ async def _api_key_caller(request: Request, token: str) -> Caller:
     authenticator: ApiKeyAuthenticator | None = request.app.state.api_keys
     if authenticator is None:
         raise ServiceUnavailable("API keys are not configured")
+    await _guard_bad_keys(request)
     try:
-        record = await authenticator.authenticate(token)
+        found = await authenticator.find(token)
+        record = (
+            found.record
+            if authenticator.is_verified(found)
+            else await _verify_counted(request, authenticator, found)
+        )
     except InvalidApiKey as exc:
-        log.info("auth.api_key_rejected", reason=str(exc))
+        log.info("auth.api_key_rejected", reason=exc.reason)
+        if exc.reason in ("malformed", "unknown"):
+            await _count_bad_key(request)  # revoked or expired keys are not attacks
         raise _unauthorized() from exc
     except VerifierBusy as exc:
         log.warning("auth.api_key_verifier_busy")
         raise ServiceUnavailable(
             "Authentication is busy, retry shortly", headers={"Retry-After": "1"}
         ) from exc
+    except RateLimited:
+        raise
     except Exception as exc:  # database down: fail closed
         log.warning("auth.api_key_lookup_unavailable", error_type=type(exc).__name__)
         raise ServiceUnavailable("Authentication is unavailable") from exc
     structlog.contextvars.bind_contextvars(api_key_id=str(record.key_id))
+    await enforce(request, Limit("api_key", record.rate_limit_per_min), str(record.key_id))
     return Caller(
         tenant_id=record.tenant_id,
         roles=(rbac.SERVICE,),
@@ -138,6 +215,30 @@ async def _api_key_caller(request: Request, token: str) -> Caller:
         api_key_id=record.key_id,
         rate_limit_per_min=record.rate_limit_per_min,
     )
+
+
+async def _verify_counted(
+    request: Request, authenticator: ApiKeyAuthenticator, found: Found
+) -> ApiKeyRecord:
+    """Runs argon2 for an uncached key, counted per (key prefix, IP) before it runs.
+
+    Recording the attempt first (not after a failure) closes the race where a burst of wrong
+    secrets all pass a check before any is counted. A correct secret's attempt is forgotten.
+    Keyed by prefix and IP, so an attacker guessing at a key locks out only themselves.
+    """
+    limiter: RateLimiter | None = request.app.state.rate_limiter
+    if limiter is None:
+        return await authenticator.verify(found)
+    limit = _failure_limit(request)
+    subject = f"{found.record.key_id}:{client_ip(request)}"
+    attempt = await limiter.hit(limit, subject)
+    if attempt is not None and not attempt.allowed:
+        log.info("rate_limit.exceeded", scope="auth_fail_ip")
+        raise refuse(attempt, "Too many failed authentications")
+    record = await authenticator.verify(found)  # raises on a wrong secret: the attempt stays
+    if attempt is not None:
+        await limiter.forget(limit, subject, attempt.member)
+    return record
 
 
 async def get_caller(request: Request) -> Caller:

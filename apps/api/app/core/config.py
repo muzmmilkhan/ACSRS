@@ -56,6 +56,12 @@ class Settings(BaseSettings):
     access_token_ttl_s: int = Field(default=900, gt=0, le=3600)
     refresh_token_ttl_s: int = Field(default=7 * 24 * 3600, gt=0)
 
+    # Rate limits per minute (LLD §17.2). API keys carry their own (api_keys.rate_limit_per_min).
+    # Client IPs come from the server: set FORWARDED_ALLOW_IPS to the load balancer's range.
+    rate_limit_staff_per_min: int = Field(default=600, gt=0)
+    rate_limit_auth_ip_per_min: int = Field(default=10, gt=0)  # per auth endpoint
+    rate_limit_auth_fail_ip_per_min: int = Field(default=30, gt=0)  # failed authentications
+
     # Paths to the RFC 7807 problem types.
     error_type_base: str = "https://acsrp.dev/errors/"
 
