@@ -17,24 +17,28 @@ from app import __version__
 from app.api.deps import TenantRegions
 from app.api.health import Check, ReadinessCache, default_checks
 from app.api.health import router as health_router
+from app.api.v1.admin_api_keys import router as admin_api_keys_router
 from app.api.v1.auth import jwks_router
 from app.api.v1.auth import router as auth_router
 from app.core.config import Settings, get_settings
 from app.core.errors import install_error_handlers
 from app.core.logging import configure_logging, get_logger
 from app.core.middleware import RequestContextMiddleware
+from app.core.security.api_keys import ApiKeyAuthenticator
 from app.core.security.keys import KeyConfigError, KeySet, load_keyset
 from app.core.security.oidc import OidcVerifier
 from app.core.security.sessions import SessionStore
 from app.core.security.tokens import AccessTokens
 from app.db.session import create_engine, session_factory
+from app.services.api_keys import PostgresApiKeyDirectory
 from app.services.auth import AuthService, PostgresStaffDirectory
 
 API_PREFIX = "/api/v1"
 
 
 def _configure_auth(app: FastAPI, settings: Settings, keyset: KeySet | None, log: Any) -> None:
-    """Sets app.state.{keyset, access_tokens, sessions, auth_service}; None where not configured.
+    """Sets app.state.{keyset, access_tokens, sessions, api_keys, auth_service}; None where not
+    configured.
 
     Verifying access tokens needs the keys and Redis; login also needs the IdP and Postgres.
     Endpoints whose parts are missing answer 503.
@@ -59,6 +63,11 @@ def _configure_auth(app: FastAPI, settings: Settings, keyset: KeySet | None, log
     app.state.sessions = (
         SessionStore(app.state.redis, refresh_ttl_s=settings.refresh_token_ttl_s)
         if app.state.redis is not None
+        else None
+    )
+    app.state.api_keys = (
+        ApiKeyAuthenticator(PostgresApiKeyDirectory(app.state.db_sessionmaker))
+        if app.state.db_sessionmaker is not None
         else None
     )
     app.state.auth_service = None
@@ -132,6 +141,7 @@ def create_app(
     app.include_router(health_router)
     app.include_router(jwks_router)
     app.include_router(auth_router, prefix=API_PREFIX)
+    app.include_router(admin_api_keys_router, prefix=API_PREFIX)
     # Versioned routers (tickets, approvals, ...) are mounted under API_PREFIX from P1-09 on.
     return app
 

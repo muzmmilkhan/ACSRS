@@ -29,11 +29,11 @@
 | Phase | Name | Weeks | Tasks | Done | Progress | Status |
 |---|---|---|---|---|---|---|
 | 0 | Discovery & Foundations | W1–W2 | 11 | 11 | 100% | ✅ |
-| 1 | MVP – Co-pilot | W3–W12 | 43 | 5 | 12% | 🟨 |
+| 1 | MVP – Co-pilot | W3–W12 | 43 | 6 | 14% | 🟨 |
 | 2 | Autonomous Tier-1 | W13–W20 | 21 | 0 | 0% | ⬜ |
 | 3 | GA & Multi-Cloud | W21–W24 | 16 | 0 | 0% | ⬜ |
 | 4 | Optimise | W25+ | 7 | 0 | 0% | ⬜ |
-| **Total** | | | **98** | **16** | **16%** | |
+| **Total** | | | **98** | **17** | **17%** | |
 
 ### Milestones
 
@@ -80,7 +80,7 @@
 | P1-03 | Tenant context middleware + Postgres row-level security | LLD §4.3, FR-ADM-06 | BE | W4 | P1-02 | ✅ |
 | P1-04 | OIDC token exchange, access JWT, refresh rotation, revocation | LLD §16.1, FR-ADM-01 | BE | W4 | P1-02 | ✅ |
 | P1-05 | RBAC: seed roles/permissions, `require()` dependency | LLD §16.3–16.4, BR-22 | BE | W4 | P1-04 | ✅ |
-| P1-06 | API keys (argon2id, prefix lookup, scopes) | LLD §17.1 | BE | W5 | P1-05 | ⬜ |
+| P1-06 | API keys (argon2id, prefix lookup, scopes) | LLD §17.1 | BE | W5 | P1-05 | ✅ |
 | P1-07 | Redis sliding-window rate limiter + rate-limit headers | LLD §17.2, FR-ADM-03 | BE | W5 | P1-01 | ⬜ |
 | P1-08 | Hash-chained, append-only audit log service | LLD §4.2, BR-23 | BE | W5 | P1-02 | ⬜ |
 
@@ -256,3 +256,4 @@ flowchart LR
 | 2026-12-25 | MVP/Beta reach Claude through Amazon Bedrock in the US cell (`us-east-1`), not the direct Anthropic API: in-region inference (Q5) and one processor agreement with AWS. Direct API needs its own DPA before it is enabled. LLD §10.2/§24 and HLD §15 updated | P0-11 | Repo owner |
 | 2026-12-26 | Staff accounts are invite-only: a tenant admin creates the user first, the first login with a verified email binds the IdP subject, and logging in never creates users. One platform IdP (`OIDC_ISSUER`); an email invited to several tenants picks one with `tenant_id`. LLD §16.1 | P1-04 | Repo owner |
 | 2026-12-26 | P1-05 includes a bootstrap command (`python -m app.cli bootstrap`) that creates a tenant and invites its first admin, since login is invite-only. The backend `/admin/users` endpoints (invite, set roles, disable; must bump `permsver`) have no tracker task yet; P1-37 is frontend only. Bootstrap writes no audit row yet; P1-08 adds one | P1-05 | Repo owner |
+| 2026-12-26 | P1-06 adds list (`GET`) and revoke (`DELETE /admin/api-keys/{id}`) next to create, and limits API key scopes to the `service` role's permissions (no admin, approval or privacy permissions on keys) | P1-06 | Repo owner |

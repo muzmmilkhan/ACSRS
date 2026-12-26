@@ -5,11 +5,18 @@
 | Field | Value |
 |---|---|
 | Document ID | ACSRP-LLD-001 |
-| Version | 1.2 |
+| Version | 1.3 |
 | Status | Draft for Review |
-| Date | 2026-12-25 |
+| Date | 2026-12-26 |
 | Owner | Engineering Leads (Backend, AI, Frontend, Platform) |
 | Inputs | ACSRP-PRD-001, ACSRP-HLD-001 |
+
+### Revision History
+
+| Version | Date | Author | Description |
+|---|---|---|---|
+| 1.2 | 2026-12-25 | Engineering Leads | Architecture sign-off baseline |
+| 1.3 | 2026-12-26 | Engineering Leads | Phase 1 implementation notes (P1-02 to P1-06): DB roles and RLS details (§4.3), Redis auth keys (§5), auth endpoints and API key list/revoke (§7.1, §7.2), staff auth (§16.1), RBAC implementation (§16.3, §16.4), API keys and the unique `api_keys.key_prefix` (§4.2, §17.1), config (§24) |
 
 ---
 
@@ -214,7 +221,7 @@ CREATE TABLE api_keys (
   id           UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   tenant_id    UUID NOT NULL REFERENCES tenants(id),
   name         TEXT NOT NULL,
-  key_prefix   TEXT NOT NULL,               -- first 8 chars for lookup
+  key_prefix   TEXT NOT NULL UNIQUE,        -- 8 chars, global lookup (§17.1)
   key_hash     TEXT NOT NULL,               -- argon2id
   scopes       TEXT[] NOT NULL,
   rate_limit_per_min INT NOT NULL DEFAULT 600,
@@ -680,7 +687,7 @@ The checkpoint tables have no `tenant_id`, so RLS cannot protect them. They are 
 ### 7.1 Conventions
 
 - JSON; `snake_case`; ISO-8601 UTC timestamps; UUID IDs.
-- Auth: `Authorization: Bearer <JWT>` or `X-API-Key`.
+- Auth: `Authorization: Bearer <JWT>` (staff) or `Authorization: Bearer acsrp_...` (API key, §17.1).
 - Pagination: cursor-based, `?limit=50&cursor=...` → `{items, next_cursor}`.
 - Idempotency: `Idempotency-Key` header on POSTs that create resources or actions.
 - Errors (RFC 7807):
@@ -743,6 +750,8 @@ The checkpoint tables have no `tenant_id`, so RLS cannot protect them. They are 
 | GET/PUT | `/admin/templates/{id}` | Holding/handoff templates (RULE-04) | `admin:templates` |
 | GET/POST | `/admin/users` | User management | `admin:users` |
 | POST | `/admin/api-keys` | Create API key (shown once) | `admin:api_keys` |
+| GET | `/admin/api-keys` | List API keys (never the secret) | `admin:api_keys` |
+| DELETE | `/admin/api-keys/{id}` | Revoke API key (immediate, idempotent) | `admin:api_keys` |
 | GET | `/audit?filters` | Audit log | `audit:read` |
 | POST | `/evals/runs` | Start eval run | `evals:run` |
 | GET | `/evals/runs/{id}` | Eval results | `evals:read` |
@@ -1807,6 +1816,7 @@ def ensure_can_decide(p: Principal, required_role: str, amount_usd: Decimal | No
 - Inbound webhooks: HMAC signature check plus a ±5 min timestamp window to block replays.
 - SQL: parameterised ORM queries only. Output: Pydantic response models (no ORM objects leak).
 - API keys: `acsrp_<prefix>_<secret>`; argon2id hashed; looked up by prefix; constant-time compare.
+- **Implementation (P1-06):** keys are sent as `Authorization: Bearer acsrp_...`. The prefix is 8 base32 characters and unique across tenants; the secret is 32 random bytes. `auth_find_api_key(prefix)` (migration `0005`, SECURITY DEFINER as `auth_lookup`, like `auth_find_staff`) is the only way app_role sees a key outside its tenant. `require()` accepts a staff access token or a key (`Caller` in `app/api/deps.py`); `/me` and logout accept access tokens only. A key acts as the `service` role and holds only its scopes, which must be `service` permissions (§16.3; 422 otherwise) and are intersected with them again per request. Revoked and expiry state is read from Postgres on every request, so revocation is immediate; a successful argon2id check is cached in memory (5 min, per key and stored hash) and concurrent checks are bounded by the CPU count; a request that waits more than 1 s for a slot gets `503` with `Retry-After`, and unknown prefixes are remembered for 5 s, so a flood of bad keys costs neither unbounded queues nor a database round trip each (P1-07 adds per-IP limits). The key's `rate_limit_per_min` is on the `Caller` for P1-07. Creating and revoking keys is audited from P1-08.
 
 ### 17.2 Rate Limiting (Redis sliding-window log)
 

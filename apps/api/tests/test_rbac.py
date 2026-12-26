@@ -15,7 +15,7 @@ from fastapi import Depends
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
-from app.api.deps import REQUIRED_PERMISSIONS, Principal, require
+from app.api.deps import REQUIRED_PERMISSIONS, Caller, Principal, require
 from app.core.errors import Forbidden
 from app.core.security import rbac
 from app.core.security.tokens import AccessClaims
@@ -120,7 +120,7 @@ def rbac_client() -> tuple[TestClient, Any]:
     a = auth_app()
 
     @a.app.get(f"{API_PREFIX}/_probe/read")
-    async def read(p: Annotated[Principal, Depends(require("tickets:read"))]) -> dict[str, Any]:
+    async def read(p: Annotated[Caller, Depends(require("tickets:read"))]) -> dict[str, Any]:
         return {"perms": sorted(p.permissions)}
 
     @a.app.get(f"{API_PREFIX}/_probe/both", dependencies=[Depends(require("kb:read", "kb:manage"))])

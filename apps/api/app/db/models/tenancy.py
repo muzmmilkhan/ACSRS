@@ -108,7 +108,7 @@ class ApiKey(Base):
     id: Mapped[uuid.UUID] = uuid_pk()
     tenant_id: Mapped[uuid.UUID] = tenant_fk()
     name: Mapped[str] = mapped_column(Text, nullable=False)
-    key_prefix: Mapped[str] = mapped_column(Text, nullable=False)  # first 8 chars, for lookup
+    key_prefix: Mapped[str] = mapped_column(Text, nullable=False, unique=True)  # for lookup
     key_hash: Mapped[str] = mapped_column(Text, nullable=False)  # argon2id
     scopes: Mapped[list[str]] = mapped_column(ARRAY(Text), nullable=False)
     rate_limit_per_min: Mapped[int] = mapped_column(

@@ -22,6 +22,12 @@ from app.core.config import Settings
 from app.core.errors import AuthError, Forbidden, ServiceUnavailable
 from app.core.logging import get_logger
 from app.core.security import rbac
+from app.core.security.api_keys import (
+    ApiKeyAuthenticator,
+    InvalidApiKey,
+    VerifierBusy,
+    is_api_key,
+)
 from app.core.security.sessions import SessionStore
 from app.core.security.tokens import AccessClaims, AccessTokens, InvalidToken
 from app.db.models import Tenant
@@ -44,20 +50,49 @@ class Principal(AccessClaims):
         return cls(**fields, permissions=rbac.permissions_for(claims.roles))
 
 
+@dataclass(frozen=True)
+class Caller:
+    """Whoever is calling a permission-gated route: a staff user (access token) or an API key.
+
+    Exactly one of user_id and api_key_id is set. Routes that only make sense for a person
+    (/me, logout) depend on get_principal instead, which accepts access tokens only.
+    """
+
+    tenant_id: uuid.UUID
+    roles: tuple[str, ...]
+    permissions: frozenset[str]
+    user_id: uuid.UUID | None = None
+    api_key_id: uuid.UUID | None = None
+    rate_limit_per_min: int | None = None  # API keys only; staff limits are global (§17.2)
+
+    @property
+    def kind(self) -> str:
+        return "api_key" if self.api_key_id is not None else "user"
+
+
 def _unauthorized() -> AuthError:
     return AuthError(headers={"WWW-Authenticate": "Bearer"})
 
 
+def _bearer(request: Request) -> str:
+    scheme, _, credentials = request.headers.get("authorization", "").partition(" ")
+    credentials = credentials.strip()
+    if scheme.lower() != "bearer" or not credentials:
+        raise _unauthorized()
+    return credentials
+
+
 async def get_principal(request: Request) -> Principal:
+    """The staff user behind an access token. API keys are refused here (401)."""
+    if (cached := getattr(request.state, "principal", None)) is not None:
+        return cached  # type: ignore[no-any-return]
     tokens: AccessTokens | None = request.app.state.access_tokens
     sessions: SessionStore | None = request.app.state.sessions
     if tokens is None or sessions is None:
         raise ServiceUnavailable("Authentication is not configured")
-    scheme, _, credentials = request.headers.get("authorization", "").partition(" ")
-    if scheme.lower() != "bearer" or not credentials:
-        raise _unauthorized()
+    credentials = _bearer(request)
     try:
-        claims = tokens.verify(credentials.strip())
+        claims = tokens.verify(credentials)
     except InvalidToken as exc:
         log.info("auth.access_token_rejected", reason=str(exc))
         raise _unauthorized() from exc
@@ -77,24 +112,64 @@ async def get_principal(request: Request) -> Principal:
     return principal
 
 
+async def _api_key_caller(request: Request, token: str) -> Caller:
+    authenticator: ApiKeyAuthenticator | None = request.app.state.api_keys
+    if authenticator is None:
+        raise ServiceUnavailable("API keys are not configured")
+    try:
+        record = await authenticator.authenticate(token)
+    except InvalidApiKey as exc:
+        log.info("auth.api_key_rejected", reason=str(exc))
+        raise _unauthorized() from exc
+    except VerifierBusy as exc:
+        log.warning("auth.api_key_verifier_busy")
+        raise ServiceUnavailable(
+            "Authentication is busy, retry shortly", headers={"Retry-After": "1"}
+        ) from exc
+    except Exception as exc:  # database down: fail closed
+        log.warning("auth.api_key_lookup_unavailable", error_type=type(exc).__name__)
+        raise ServiceUnavailable("Authentication is unavailable") from exc
+    structlog.contextvars.bind_contextvars(api_key_id=str(record.key_id))
+    return Caller(
+        tenant_id=record.tenant_id,
+        roles=(rbac.SERVICE,),
+        # Scopes are checked at creation; intersect again in case the matrix has since shrunk.
+        permissions=frozenset(record.scopes) & rbac.ROLE_PERMISSIONS[rbac.SERVICE],
+        api_key_id=record.key_id,
+        rate_limit_per_min=record.rate_limit_per_min,
+    )
+
+
+async def get_caller(request: Request) -> Caller:
+    """The caller of a permission-gated route: an API key (`acsrp_...`) or a staff access token."""
+    if (cached := getattr(request.state, "caller", None)) is not None:
+        return cached  # type: ignore[no-any-return]
+    token = _bearer(request)
+    if is_api_key(token):
+        caller = await _api_key_caller(request, token)
+    else:
+        p = await get_principal(request)
+        caller = Caller(p.tenant_id, p.roles, p.permissions, user_id=p.user_id)
+    request.state.caller = caller
+    return caller
+
+
 REQUIRED_PERMISSIONS = "__acsrp_permissions__"
 
 
-def require(*perms: str) -> Callable[..., Awaitable[Principal]]:
+def require(*perms: str) -> Callable[..., Awaitable[Caller]]:
     """Route dependency: the principal must hold every permission in `perms` (§16.4).
 
     @router.get("/tickets", dependencies=[Depends(require("tickets:read"))])
-    async def list_tickets(p: Annotated[Principal, Depends(require("tickets:read"))]): ...
+    async def list_tickets(caller: Annotated[Caller, Depends(require("tickets:read"))]): ...
     """
     if not perms:
         raise ValueError("require() needs at least one permission")
     rbac.missing(frozenset(), *perms)  # unknown codes fail at import time, not per request
 
-    async def dependency(
-        principal: Annotated[Principal, Depends(get_principal)],
-    ) -> Principal:
-        rbac.ensure(principal.permissions, *perms)
-        return principal
+    async def dependency(caller: Annotated[Caller, Depends(get_caller)]) -> Caller:
+        rbac.ensure(caller.permissions, *perms)
+        return caller
 
     marked: Any = dependency
     setattr(marked, REQUIRED_PERMISSIONS, perms)  # read by the route coverage test
@@ -137,11 +212,11 @@ def region_lookup(request: Request) -> RegionLookup:
 
 async def current_tenant(
     request: Request,
-    principal: Annotated[Principal, Depends(get_principal)],
+    caller: Annotated[Caller, Depends(get_caller)],
     regions: Annotated[RegionLookup, Depends(region_lookup)],
 ) -> uuid.UUID:
     """The caller's tenant, checked against this cell's region. Binds it to the log context."""
-    tenant_id = principal.tenant_id
+    tenant_id = caller.tenant_id
     settings: Settings = request.app.state.settings
     region = await regions(tenant_id)
     if region is None:
@@ -163,5 +238,6 @@ async def tenant_db(
 
 
 CurrentPrincipal = Annotated[Principal, Depends(get_principal)]
+CurrentCaller = Annotated[Caller, Depends(get_caller)]
 TenantId = Annotated[uuid.UUID, Depends(current_tenant)]
 TenantDB = Annotated[AsyncSession, Depends(tenant_db)]
