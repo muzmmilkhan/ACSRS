@@ -29,11 +29,11 @@
 | Phase | Name | Weeks | Tasks | Done | Progress | Status |
 |---|---|---|---|---|---|---|
 | 0 | Discovery & Foundations | W1–W2 | 11 | 11 | 100% | ✅ |
-| 1 | MVP – Co-pilot | W3–W12 | 43 | 2 | 5% | 🟨 |
+| 1 | MVP – Co-pilot | W3–W12 | 43 | 3 | 7% | 🟨 |
 | 2 | Autonomous Tier-1 | W13–W20 | 21 | 0 | 0% | ⬜ |
 | 3 | GA & Multi-Cloud | W21–W24 | 16 | 0 | 0% | ⬜ |
 | 4 | Optimise | W25+ | 7 | 0 | 0% | ⬜ |
-| **Total** | | | **98** | **13** | **13%** | |
+| **Total** | | | **98** | **14** | **14%** | |
 
 ### Milestones
 
@@ -77,7 +77,7 @@
 |---|---|---|---|---|---|---|
 | P1-01 | FastAPI skeleton: config, structured logging, RFC 7807 errors, `/healthz` `/readyz` | LLD §3, §20.1, §26 | BE | W3 | P0-08 | ✅ |
 | P1-02 | SQLAlchemy models + Alembic migrations for the core DDL | LLD §4.2 | BE | W3 | P1-01 | ✅ |
-| P1-03 | Tenant context middleware + Postgres row-level security | LLD §4.3, FR-ADM-06 | BE | W4 | P1-02 | ⬜ |
+| P1-03 | Tenant context middleware + Postgres row-level security | LLD §4.3, FR-ADM-06 | BE | W4 | P1-02 | ✅ |
 | P1-04 | OIDC token exchange, access JWT, refresh rotation, revocation | LLD §16.1, FR-ADM-01 | BE | W4 | P1-02 | ⬜ |
 | P1-05 | RBAC: seed roles/permissions, `require()` dependency | LLD §16.3–16.4, BR-22 | BE | W4 | P1-04 | ⬜ |
 | P1-06 | API keys (argon2id, prefix lookup, scopes) | LLD §17.1 | BE | W5 | P1-05 | ⬜ |

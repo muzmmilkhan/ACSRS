@@ -32,6 +32,24 @@ class NotConfigured(Exception):
     """The dependency has no connection settings."""
 
 
+class UnsafeDatabaseRole(Exception):
+    """The API's database role could get around row-level security (LLD §4.3)."""
+
+
+# The local compose user is a superuser; anywhere else the API must connect as an app_role login.
+_UNSAFE_ROLE_ALLOWED_ENVS = frozenset({"local", "test"})
+
+# Unsafe: superuser, BYPASSRLS, not in app_role, or owner of tables (an owner skips any table
+# that lacks FORCE ROW LEVEL SECURITY).
+UNSAFE_ROLE_QUERY = """
+SELECT r.rolsuper OR r.rolbypassrls
+    OR NOT pg_has_role(current_user, 'app_role', 'MEMBER')
+    OR EXISTS (SELECT 1 FROM pg_class c
+               WHERE c.relowner = r.oid AND c.relnamespace = 'public'::regnamespace)
+FROM pg_roles r WHERE r.rolname = current_user
+"""
+
+
 def default_checks(settings: Settings) -> dict[str, Check]:
     async def postgres() -> None:
         if settings.database_url is None:
@@ -41,7 +59,10 @@ def default_checks(settings: Settings) -> dict[str, Check]:
         )
         conn = await asyncpg.connect(dsn, timeout=settings.readiness_timeout_s)
         try:
-            await conn.fetchval("SELECT 1")
+            if settings.app_env in _UNSAFE_ROLE_ALLOWED_ENVS:
+                await conn.fetchval("SELECT 1")
+            elif await conn.fetchval(UNSAFE_ROLE_QUERY):
+                raise UnsafeDatabaseRole
         finally:
             conn.terminate()  # synchronous, so it also runs when the check is cancelled
 

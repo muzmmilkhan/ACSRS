@@ -531,7 +531,7 @@ CREATE TABLE outbox (                        -- transactional outbox (§18.2)
   published_at TIMESTAMPTZ
 );
 CREATE INDEX ix_outbox_unpublished ON outbox (id) WHERE published_at IS NULL;
--- The relay runs as outbox_relay: SELECT/UPDATE on outbox only, via CREATE POLICY relay ON outbox TO outbox_relay USING (true) (no BYPASSRLS).
+-- The relay runs as outbox_relay: SELECT and UPDATE (published_at) on outbox only, via policies relay_read (FOR SELECT) and relay_mark (FOR UPDATE) TO outbox_relay USING (true) (no BYPASSRLS).
 
 CREATE TABLE message_templates (             -- holding and handoff messages (RULE-04, FR-ESC-05)
   tenant_id   UUID NOT NULL REFERENCES tenants(id),
@@ -561,7 +561,7 @@ Implementation (P1-02): the models are in `apps/api/app/db/models/` and the DDL 
 
 ### 4.3 Row-Level Security (multi-tenant)
 
-Every table that holds tenant data has `tenant_id NOT NULL` and row-level security. The only tables without it are the global lookups (`tenants`, `roles`, `permissions`, `role_permissions`), `user_roles` (scoped through `users`), and `eval_runs`, whose `tenant_id` may be NULL for platform evals on the shared gold sets.
+Every table that holds tenant data has `tenant_id NOT NULL` and row-level security. The only tables without `tenant_id` are the global lookups (`roles`, `permissions`, `role_permissions`), which have no RLS and are read-only to `app_role`; `tenants`, where a `FOR SELECT TO app_role USING (id = <tenant>)` policy lets the app read only its own row (not FORCEd, so the owner can provision tenants); `user_roles`, whose RLS policy scopes it through `users` (`USING/WITH CHECK (EXISTS (SELECT 1 FROM users u WHERE u.id = user_roles.user_id))`, so the `users` policy decides); and `eval_runs`, whose `tenant_id` may be NULL for platform evals on the shared gold sets.
 
 ```sql
 -- Applied by migration to every tenant table:
@@ -581,21 +581,27 @@ BEGIN
     EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
     EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', t);
     EXECUTE format($p$CREATE POLICY tenant_isolation ON %I
-      USING (tenant_id = current_setting('app.tenant_id', true)::uuid)
-      WITH CHECK (tenant_id = current_setting('app.tenant_id', true)::uuid)$p$, t);
+      USING (tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+      WITH CHECK (tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)$p$, t);
   END LOOP;
 END $$;
 
--- eval_runs: tenant rows are isolated; platform rows (tenant_id IS NULL) are read-only to tenants
+-- eval_runs: tenant rows are isolated; platform rows (tenant_id IS NULL) are read-only to tenants.
+-- One policy per command: a single ALL policy would let UPDATE move a platform row into a tenant.
 ALTER TABLE eval_runs ENABLE ROW LEVEL SECURITY;
-CREATE POLICY tenant_isolation ON eval_runs
-  USING (tenant_id IS NULL OR tenant_id = current_setting('app.tenant_id', true)::uuid)
-  WITH CHECK (tenant_id = current_setting('app.tenant_id', true)::uuid);
+CREATE POLICY tenant_read ON eval_runs FOR SELECT TO app_role
+  USING (tenant_id IS NULL OR tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+CREATE POLICY tenant_insert ON eval_runs FOR INSERT TO app_role
+  WITH CHECK (tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+CREATE POLICY tenant_update ON eval_runs FOR UPDATE TO app_role
+  USING (tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid) WITH CHECK (tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
 ```
 
-- The API and workers set `SET LOCAL app.tenant_id = :tenant` at the start of each transaction. If it is not set, `current_setting(..., true)` returns NULL and no rows match, so a missing tenant fails closed.
-- The application connects as `app_role`, which does not own the tables and has no `BYPASSRLS`; `FORCE` keeps the policies on even for the owner. Migrations run as a separate owner role.
-- Child rows copy `tenant_id` from their parent on insert. A trigger rejects a child whose `tenant_id` differs from its parent's (for example a `messages` row whose ticket belongs to another tenant).
+- The API and workers set `set_config('app.tenant_id', :tenant, true)` (the bindable form of `SET LOCAL`) at the start of each transaction. If it is not set, `current_setting(..., true)` returns NULL, or `''` on a connection where an earlier transaction set it; `NULLIF(..., '')` turns both into NULL, so no rows match and a missing tenant fails closed. In the code, a session from `app/db/tenant.py::tenant_session()` does this in an `after_begin` hook, so every transaction of the session is scoped, including one a service opens after a commit.
+- The tenant comes from the authenticated principal (`tid` claim, §16.1) through the `current_tenant` dependency (`app/api/deps.py`). It also refuses a tenant whose `region` is not this cell's `CELL_REGION` (403, HLD §14.4) and binds `tenant_id` to the log context. It is a dependency, not ASGI middleware, because authentication runs as a dependency.
+- The application connects as a login role `IN ROLE app_role`, which does not own the tables and has no `BYPASSRLS`; `FORCE` keeps the policies on even for the owner. Migrations run as a separate owner role (`MIGRATION_DATABASE_URL`, §24). `app_role`, `graph_role` (member of `app_role`), `outbox_relay` and `eval_writer` are `NOLOGIN` group roles created by migration `0002`; each environment creates its login users in them. Outside `local`/`test`, `/readyz` fails if the API's role is a superuser, has `BYPASSRLS`, is not a member of `app_role`, or owns tables. `app_role` gets `USAGE` (not `SELECT`) on the sequences, so it can insert but not read the shared counters.
+- `app_role` has `SELECT, INSERT` only on `audit_log` (append-only, BR-23) and no grant on partitions (`messages_default`, `audit_log_default`, later monthly ones), so partitions cannot be read around the parent's policy.
+- Child rows copy `tenant_id` from their parent on insert. A trigger rejects a child whose `tenant_id` differs from its parent's (for example a `messages` row whose ticket belongs to another tenant). Foreign-key checks bypass RLS, so this trigger (`enforce_parent_tenant`, one per child-to-parent reference) is what stops a reference to another tenant's row: it looks the parent up under the caller's RLS and treats "not visible" as a foreign-key violation. A unit test fails if a reference between tenant tables has no trigger, or a tenant table has no policy.
 - Platform writes to `eval_runs` (CI, nightly) use the `eval_writer` role. It has no `BYPASSRLS` (a role-wide attribute in Postgres) and is granted `SELECT, INSERT, UPDATE` on `eval_runs` only, with `CREATE POLICY platform_write ON eval_runs TO eval_writer USING (tenant_id IS NULL) WITH CHECK (tenant_id IS NULL)`.
 - An integration test runs every repository query as two tenants and asserts that neither sees the other's rows (§27).
 

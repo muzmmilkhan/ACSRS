@@ -12,12 +12,14 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from app import __version__
+from app.api.deps import TenantRegions
 from app.api.health import Check, ReadinessCache, default_checks
 from app.api.health import router as health_router
 from app.core.config import Settings, get_settings
 from app.core.errors import install_error_handlers
 from app.core.logging import configure_logging, get_logger
 from app.core.middleware import RequestContextMiddleware
+from app.db.session import create_engine, session_factory
 
 API_PREFIX = "/api/v1"
 
@@ -34,6 +36,8 @@ def create_app(
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         log.info("app.startup", version=settings.version, cell_region=settings.cell_region)
         yield
+        if engine is not None:
+            await engine.dispose()
         log.info("app.shutdown")
 
     app = FastAPI(
@@ -49,6 +53,14 @@ def create_app(
         readiness_checks if readiness_checks is not None else default_checks(settings)
     )
     app.state.readiness_cache = ReadinessCache(settings.readiness_cache_s)
+
+    # The engine connects lazily, so the app starts even when Postgres is not up yet.
+    engine = create_engine(settings) if settings.database_url is not None else None
+    app.state.db_engine = engine
+    app.state.db_sessionmaker = session_factory(engine) if engine is not None else None
+    app.state.tenant_regions = (
+        TenantRegions(app.state.db_sessionmaker) if app.state.db_sessionmaker else None
+    )
 
     install_error_handlers(app, settings)
     app.add_middleware(RequestContextMiddleware, error_type_base=settings.error_type_base)

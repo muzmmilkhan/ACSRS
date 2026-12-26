@@ -46,6 +46,22 @@ OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4317
 LANGFUSE_HOST=http://localhost:3001
 ```
 
+### App database login (row-level security)
+
+The compose user (`POSTGRES_USER`) is a superuser and bypasses row-level security, so use it only for migrations. After `uv run alembic upgrade head` (from `apps/api`, with `DATABASE_URL` set to the compose user), create a login for the API in `app_role` once:
+
+```bash
+docker compose exec postgres psql -U acsrp -d acsrp \
+  -c "CREATE ROLE acsrp_app LOGIN PASSWORD '<choose-one>' IN ROLE app_role"
+```
+
+Then run the API with:
+
+```
+MIGRATION_DATABASE_URL=postgresql+asyncpg://acsrp:<POSTGRES_PASSWORD>@localhost:5432/acsrp
+DATABASE_URL=postgresql+asyncpg://acsrp_app:<password>@localhost:5432/acsrp
+```
+
 ## Notes
 
 - Ports bind to `127.0.0.1` only. Credentials in `.env.example` are for local use only.
