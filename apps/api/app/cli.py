@@ -2,6 +2,7 @@
 
   uv run python -m app.cli bootstrap --tenant-name "Acme" --admin-email admin@acme.test
   uv run python -m app.cli audit-verify --tenant-id <uuid>   # exit 3 if the chain is broken
+  uv run python -m app.cli widget-site --tenant-id <uuid> --name Shop --origin https://shop.example
 
 `bootstrap` creates a tenant and invites its first admin, so the first person can log in (staff
 accounts are invite-only, LLD §16.1). Later users are invited by that admin. It connects with
@@ -9,6 +10,9 @@ MIGRATION_DATABASE_URL (else DATABASE_URL): the owner role, since app_role canno
 It is idempotent and atomic: everything is created in one transaction, and a run with the same
 tenant name and email reports the existing rows. Downgrading migration 0004 removes every role
 assignment, so run this again after re-seeding.
+
+`widget-site` creates a chat widget site and prints its public site key; `--origin` (repeat it)
+lists the exact origins the widget may run on (LLD §16.2).
 """
 
 from __future__ import annotations
@@ -31,8 +35,10 @@ from app.core.security.rbac import ADMIN
 from app.core.security.sessions import SessionStore
 from app.db.models import Role, Tenant, User, UserRole
 from app.db.tenant import SET_TENANT
-from app.services import audit
-from app.services.audit import SYSTEM_BOOTSTRAP
+from app.services import audit, widget
+from app.services.audit import SYSTEM_BOOTSTRAP, Actor
+
+CLI_WIDGET_SITE = Actor("system", "cli:widget-site")
 
 log = get_logger("app.cli")
 
@@ -206,6 +212,35 @@ async def _run_bootstrap(args: argparse.Namespace) -> int:
     return 0
 
 
+async def _run_widget_site(args: argparse.Namespace) -> int:
+    try:
+        tenant_id = uuid.UUID(args.tenant_id)
+        for origin in args.origin:
+            widget.validate_origin(origin)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    engine = create_async_engine(_database_url())
+    try:
+        async with async_sessionmaker(engine)() as session, session.begin():
+            await _scope(session, tenant_id)  # widget_sites is FORCEd: scope this tenant
+            site = await widget.add_site(
+                session, tenant_id, name=args.name, origins=args.origin, actor=CLI_WIDGET_SITE
+            )
+            key, origins = site.site_key, site.allowed_origins
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    except SQLAlchemyError as exc:
+        print(f"error: database error ({type(exc).__name__}); nothing was changed", file=sys.stderr)
+        return 1
+    finally:
+        await engine.dispose()
+    print(f"site key: {key}")  # public: embed it in the widget snippet
+    print(f"origins: {', '.join(origins)}")
+    return 0
+
+
 async def _run_audit_verify(args: argparse.Namespace) -> int:
     try:
         tenant_id = uuid.UUID(args.tenant_id)
@@ -252,7 +287,15 @@ def main(argv: list[str] | None = None) -> int:
     check = commands.add_parser("audit-verify", help="recompute a tenant's audit hash chain")
     check.add_argument("--tenant-id", required=True)
     check.add_argument("--expect-head", help="SEQ:HASH printed by an earlier run")
+    site = commands.add_parser("widget-site", help="create a chat widget site and its key")
+    site.add_argument("--tenant-id", required=True)
+    site.add_argument("--name", required=True)
+    site.add_argument(
+        "--origin", action="append", required=True, help="allowed origin; repeat for several"
+    )
     args = parser.parse_args(argv)
+    if args.command == "widget-site":
+        return asyncio.run(_run_widget_site(args))
     if args.command == "bootstrap":
         return asyncio.run(_run_bootstrap(args))
     if args.command == "audit-verify":

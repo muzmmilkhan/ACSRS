@@ -68,6 +68,22 @@ class User(Base):
     created_at: Mapped[datetime] = created_at()
 
 
+class WidgetSite(Base):
+    """A tenant's chat widget: the public site key it embeds and the origins it may run on."""
+
+    __tablename__ = "widget_sites"
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    tenant_id: Mapped[uuid.UUID] = tenant_fk()
+    name: Mapped[str] = mapped_column(Text, nullable=False)
+    site_key: Mapped[str] = mapped_column(Text, nullable=False, unique=True)
+    allowed_origins: Mapped[list[str]] = mapped_column(
+        ARRAY(Text), nullable=False, server_default=EMPTY_TEXT_ARRAY
+    )
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
+    created_at: Mapped[datetime] = created_at()
+
+
 class Role(Base):
     __tablename__ = "roles"
 

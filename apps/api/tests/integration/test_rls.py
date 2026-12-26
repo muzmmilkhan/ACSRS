@@ -54,6 +54,7 @@ FORCED = (
     "agent_steps", "proposed_actions", "approval_requests", "action_executions", "escalations",
     "ticket_summaries", "memory_facts", "memory_episodes", "kb_sources", "kb_documents",
     "kb_chunks", "feedback", "audit_log", "policies", "message_templates", "outbox",
+    "widget_sites",
 )  # fmt: skip
 
 

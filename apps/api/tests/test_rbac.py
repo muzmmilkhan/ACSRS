@@ -12,7 +12,7 @@ from typing import Annotated, Any
 import pytest
 from auth_fakes import US, auth_app
 from fastapi import Depends
-from fastapi.routing import APIRoute
+from fastapi.routing import APIRoute, APIWebSocketRoute
 from fastapi.testclient import TestClient
 
 from app.api.deps import REQUIRED_PERMISSIONS, Caller, Principal, require
@@ -178,7 +178,12 @@ UNGATED = {
     ("POST", f"{API_PREFIX}/auth/refresh"),  # refresh cookie
     ("POST", f"{API_PREFIX}/auth/logout"),  # authenticated or refresh cookie
     ("GET", f"{API_PREFIX}/me"),  # authenticated
+    ("POST", f"{API_PREFIX}/widget/sessions"),  # public: site key + Origin, rate-limited
+    ("POST", f"{API_PREFIX}/widget/sessions/{{sid}}/messages"),  # widget session
+    ("GET", f"{API_PREFIX}/widget/sessions/{{sid}}/messages"),  # widget session
 }
+# WebSockets authenticate inside the handler (first message), so the route check cannot see it.
+WEBSOCKETS = {f"{API_PREFIX}/ws/widget/{{sid}}"}  # widget session (first message)
 
 
 def api_routes() -> tuple[dict[tuple[str, str], Any], list[str]]:
@@ -202,6 +207,8 @@ def api_routes() -> tuple[dict[tuple[str, str], Any], list[str]]:
             continue
         if isinstance(getattr(r, "original_route", r), APIRoute):
             found.update({(m, path): r for m in r.methods})
+        elif isinstance(getattr(r, "original_route", r), APIWebSocketRoute) and path in WEBSOCKETS:
+            continue
         else:
             other.append(f"{type(r).__name__} {path}")
     return found, other
@@ -236,6 +243,15 @@ def test_ungated_routes_that_need_a_login_still_authenticate() -> None:
     found, _ = api_routes()
     assert get_principal in _calls(found[("GET", f"{API_PREFIX}/me")])
     assert optional_principal in _calls(found[("POST", f"{API_PREFIX}/auth/logout")])
+
+
+def test_widget_session_routes_check_the_session() -> None:
+    from app.api.v1.widget import widget_session
+
+    found, _ = api_routes()
+    for method, path in UNGATED:
+        if "/widget/sessions/" in path:
+            assert widget_session in _calls(found[(method, path)]), (method, path)
 
 
 def test_route_check_sees_a_route_without_require() -> None:

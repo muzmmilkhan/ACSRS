@@ -33,6 +33,7 @@ from app.db.models.tenancy import (
     Tenant,
     User,
     UserRole,
+    WidgetSite,
 )
 from app.db.models.tickets import Customer, Message, Ticket
 
@@ -66,4 +67,5 @@ __all__ = [
     "TicketSummary",
     "User",
     "UserRole",
+    "WidgetSite",
 ]

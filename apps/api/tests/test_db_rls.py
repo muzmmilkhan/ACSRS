@@ -40,6 +40,7 @@ def load_migration(name: str) -> ModuleType:
 rls = load_migration("0002_row_level_security")
 # Later migrations that add a reference between tenant tables add its trigger too.
 LATER_REFS = load_migration("0007_ticket_threading").PARENT_REFS
+LATER_TABLES = load_migration("0008_widget_sites").TENANT_TABLES
 
 
 def tenant_tables() -> set[str]:
@@ -51,7 +52,7 @@ def tenant_tables() -> set[str]:
 
 
 def test_rls_covers_every_tenant_table() -> None:
-    assert set(rls.TENANT_TABLES) == tenant_tables()
+    assert set(rls.TENANT_TABLES) | set(LATER_TABLES) == tenant_tables()
 
 
 def test_triggers_cover_every_reference_between_tenant_tables() -> None:

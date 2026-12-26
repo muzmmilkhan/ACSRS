@@ -552,6 +552,33 @@ async def list_messages(
         return list(await db.scalars(query))
 
 
+async def list_thread_messages(
+    db: AsyncSession,
+    *,
+    channel: str,
+    external_ref: str,
+    limit: int,
+    after: Cursor | None = None,
+) -> list[Message]:
+    """Public messages of every ticket of a channel thread (a closed ticket and its follow-ups),
+    oldest first. The customer's view of their whole conversation (widget history)."""
+    query = (
+        select(Message)
+        .join(Ticket, Ticket.id == Message.ticket_id)
+        .where(
+            Ticket.channel == channel,
+            Ticket.external_ref == external_ref,
+            Message.visibility == "public",
+        )
+        .order_by(Message.created_at, Message.id)
+        .limit(limit)
+    )
+    if after is not None:
+        query = query.where(tuple_(Message.created_at, Message.id) > tuple_(*after))
+    async with db.begin():
+        return list(await db.scalars(query))
+
+
 async def close_resolved(db: AsyncSession, *, now: datetime | None = None) -> int:
     """Closes the session tenant's tickets resolved more than 48 h ago (auto_close_resolved).
 

@@ -18,7 +18,7 @@ from fastapi import APIRouter, Depends, Header, Query, Request, Response
 
 from app.api import pagination
 from app.api.deps import Caller, TenantDB, TenantId, actor_of, require
-from app.core import idempotency
+from app.core import events, idempotency
 from app.core.errors import Forbidden, Unprocessable
 from app.schemas.tickets import (
     MessageOut,
@@ -205,6 +205,19 @@ async def reply(
                 actor=actor_of(request, caller),
             )
             ticket, message, queued, created = added.ticket, added.message, added.run_queued, False
+            if message.visibility == "public":  # live to the customer's widget (§19)
+                await events.publish(
+                    getattr(request.app.state, "redis", None),
+                    events.ticket_channel(ticket.id),
+                    "message.completed",
+                    {
+                        "message_id": str(message.id),
+                        "body": message.body,
+                        "sender_type": message.sender_type,
+                        "created_at": message.created_at.isoformat(),
+                        "visibility": "public",
+                    },
+                )
         else:
             if body.visibility != "public":
                 raise Unprocessable("API keys post customer messages, which are public")

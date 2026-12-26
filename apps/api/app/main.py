@@ -22,6 +22,8 @@ from app.api.v1.audit import router as audit_router
 from app.api.v1.auth import jwks_router
 from app.api.v1.auth import router as auth_router
 from app.api.v1.tickets import router as tickets_router
+from app.api.v1.widget import router as widget_router
+from app.api.v1.widget import ws_router as widget_ws_router
 from app.core.config import Settings, get_settings
 from app.core.errors import install_error_handlers
 from app.core.logging import configure_logging, get_logger
@@ -32,6 +34,7 @@ from app.core.security.keys import KeyConfigError, KeySet, load_keyset
 from app.core.security.oidc import OidcVerifier
 from app.core.security.sessions import SessionStore
 from app.core.security.tokens import AccessTokens
+from app.core.widget_cors import WidgetCorsMiddleware
 from app.db.session import create_engine, session_factory
 from app.services.api_keys import PostgresApiKeyDirectory
 from app.services.audit import PostgresAuditRecorder
@@ -141,7 +144,9 @@ def create_app(
         TenantRegions(app.state.db_sessionmaker) if app.state.db_sessionmaker else None
     )
     app.state.redis = (
-        aioredis.from_url(settings.redis_url.get_secret_value())
+        aioredis.from_url(
+            settings.redis_url.get_secret_value(), max_connections=settings.redis_max_connections
+        )
         if settings.redis_url is not None
         else None
     )
@@ -149,12 +154,16 @@ def create_app(
 
     install_error_handlers(app, settings)
     app.add_middleware(RequestContextMiddleware, error_type_base=settings.error_type_base)
+    # Outermost, so error responses and 429s carry the CORS headers too.
+    app.add_middleware(WidgetCorsMiddleware, prefix=f"{API_PREFIX}/widget")
     app.include_router(health_router)
     app.include_router(jwks_router)
     app.include_router(auth_router, prefix=API_PREFIX)
     app.include_router(admin_api_keys_router, prefix=API_PREFIX)
     app.include_router(audit_router, prefix=API_PREFIX)
     app.include_router(tickets_router, prefix=API_PREFIX)
+    app.include_router(widget_router, prefix=API_PREFIX)
+    app.include_router(widget_ws_router, prefix=API_PREFIX)
     return app
 
 

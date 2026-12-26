@@ -61,6 +61,21 @@ class Settings(BaseSettings):
     rate_limit_staff_per_min: int = Field(default=600, gt=0)
     rate_limit_auth_ip_per_min: int = Field(default=10, gt=0)  # per auth endpoint
     rate_limit_auth_fail_ip_per_min: int = Field(default=30, gt=0)  # failed authentications
+    rate_limit_widget_ip_per_min: int = Field(default=30, gt=0)  # widget messages per IP
+    rate_limit_widget_ip_per_day: int = Field(default=300, gt=0)
+    rate_limit_widget_session_per_min: int = Field(default=20, gt=0)  # messages per session
+    rate_limit_widget_session_create_ip_per_min: int = Field(default=10, gt=0)
+    # Per site: caps what one widget can open however many IPs a flood comes from.
+    rate_limit_widget_site_sessions_per_min: int = Field(default=600, gt=0)
+    rate_limit_widget_ws_ip_per_min: int = Field(default=30, gt=0)  # WebSocket connects
+
+    # Customer chat widget (LLD §16.2, §19).
+    widget_session_ttl_s: int = Field(default=7200, gt=0)  # sliding: renewed on use
+    ws_heartbeat_s: float = Field(default=25.0, gt=0)
+    ws_auth_timeout_s: float = Field(default=5.0, gt=0)  # first message must authenticate
+    ws_max_per_session: int = Field(default=3, gt=0)  # open sockets (tabs) per session
+    # Each WebSocket holds a pub/sub connection: bound the pool so a flood cannot exhaust Redis.
+    redis_max_connections: int = Field(default=500, gt=0)
 
     # Paths to the RFC 7807 problem types.
     error_type_base: str = "https://acsrp.dev/errors/"

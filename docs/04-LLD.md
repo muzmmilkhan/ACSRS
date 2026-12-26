@@ -5,7 +5,7 @@
 | Field | Value |
 |---|---|
 | Document ID | ACSRP-LLD-001 |
-| Version | 1.7 |
+| Version | 1.8 |
 | Status | Draft for Review |
 | Date | 2026-12-26 |
 | Owner | Engineering Leads (Backend, AI, Frontend, Platform) |
@@ -21,6 +21,7 @@
 | 1.5 | 2026-12-26 | Engineering Leads | Audit log (P1-08): implementation note and immutability triggers (§4.3), `GET /audit` filters and pagination (§7.2), audited bootstrap and API key actions (§16.4, §17.1) |
 | 1.6 | 2026-12-26 | Engineering Leads | Tickets (P1-09): takeover and human-mode edges in the state machine and its implementation note (§3.3); `ix_tickets_external_ref` for threading and `tickets.follows_ticket_id` for closed-ticket follow-ups (§4.2) |
 | 1.7 | 2026-12-26 | Engineering Leads | Ticket API (P1-10): implementation note under §7.2 (staff vs API key behaviour, PATCH scope, idempotency); `POST /tickets` response matches the services (§7.3) |
+| 1.8 | 2026-12-26 | Engineering Leads | Chat widget (P1-11): `widget_sites` table (§4.2, §4.3), `ws:session:{sid}` and the widget session fields (§5), `GET /widget/sessions/{sid}/messages` and the widget implementation note (§7.2), widget sessions (§16.2), streaming filter (§19) |
 
 ---
 
@@ -248,6 +249,17 @@ CREATE TABLE api_keys (
   expires_at   TIMESTAMPTZ,
   revoked_at   TIMESTAMPTZ,
   created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- A tenant's chat widget (P1-11, migration 0008): public site key + allowed origins (§16.2).
+CREATE TABLE widget_sites (
+  id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  tenant_id       UUID NOT NULL REFERENCES tenants(id),
+  name            TEXT NOT NULL,
+  site_key        TEXT NOT NULL UNIQUE,        -- public, embedded in the host page
+  allowed_origins TEXT[] NOT NULL DEFAULT '{}', -- exact origins, e.g. https://shop.example
+  enabled         BOOLEAN NOT NULL DEFAULT true,
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 -- ===== Customers =====
@@ -598,7 +610,7 @@ Every table that holds tenant data has `tenant_id NOT NULL` and row-level securi
 -- users, api_keys, customers, tickets, messages, agent_runs, agent_steps,
 -- proposed_actions, approval_requests, action_executions, escalations,
 -- ticket_summaries, memory_facts, memory_episodes, kb_sources, kb_documents,
--- kb_chunks, feedback, audit_log, policies, message_templates, outbox
+-- kb_chunks, feedback, audit_log, policies, message_templates, outbox, widget_sites
 DO $$
 DECLARE t text;
 BEGIN
@@ -661,9 +673,11 @@ The checkpoint tables have no `tenant_id`, so RLS cannot protect them. They are 
 | `lock:ticket:{ticket_id}` | STRING (owner token) | 60 s, renewed | One active agent run per ticket. Taken with `SET NX PX 60000`; the worker renews it every 20 s while the run is alive (compare-and-`PEXPIRE` on its token) and releases it with compare-and-`DEL`. A crashed worker loses the lock within 60 s |
 | `idem:http:{tenant_id}:{principal_id}:{sha256(key)}` | HASH (`request_hash`, `response`) | 24 h | HTTP Idempotency-Key response cache. Scoped per tenant and caller; a reused key with a different request body gets `422` |
 | `ws:ticket:{ticket_id}` | PUB/SUB channel | – | Stream tokens/events to clients |
+| `ws:conn:{sid}` | ZSET (connection id → lease expiry) | session TTL | Open widget sockets of a session (max 3); each lease is renewed every heartbeat, so a dead server's sockets stop counting within two heartbeats |
+| `ws:session:{sid}` | PUB/SUB channel | – | Internal: tells a widget connection its session moved to another ticket (first message, or a closed ticket's follow-up) |
 | `ws:tenant:{tenant_id}:events` | PUB/SUB channel | – | Dashboard events (new ticket, approval) |
 | `queue:*` | Celery internals | – | Job queues: `agent`, `ingest`, `learn`, `eval`, `notify`, `system`, plus `dlq` (§18) |
-| `session:widget:{sid}` | HASH | 2 h | Customer widget session |
+| `session:widget:{sid}` | HASH (`token_hash`, `tenant_id`, `site_id`, `origin`, `ticket_id`) | 2 h sliding | Customer widget session; only the sha256 of its bearer token is stored |
 | `revoked:jti:{jti}` | STRING | token exp | JWT revocation list |
 | `refresh:{fid}:family` | HASH (`user_id`, `tenant_id`, `revoked`) | 7 d from login, never renewed | Refresh token family = one login session with an absolute lifetime (§16.1). `{fid}` is a Cluster hash tag |
 | `refresh:{fid}:tok:{sha256(token)}` | HASH (`used`) | rest of the family's lifetime | One refresh token of the family; only its hash is stored |
@@ -734,6 +748,7 @@ The checkpoint tables have no `tenant_id`, so RLS cannot protect them. They are 
 | GET | `/.well-known/jwks.json` (outside `/api/v1`) | Public keys for access tokens | public |
 | POST | `/widget/sessions` | Create customer chat session | public (rate-limited) |
 | POST | `/widget/sessions/{sid}/messages` | Customer sends message | widget session |
+| GET | `/widget/sessions/{sid}/messages` | Conversation history for reconnects (public messages only) | widget session |
 | POST | `/widget/sessions/{sid}/handoff` | "Talk to a human" button (RULE-09): escalates at once, no LLM call | widget session |
 | WS | `/ws/widget/{sid}` | Stream AI response tokens/events | widget session |
 | POST | `/channels/email/inbound` | Inbound email webhook (signature-verified) | provider signature |
@@ -782,6 +797,16 @@ The checkpoint tables have no `tenant_id`, so RLS cannot protect them. They are 
 | GET | `/healthz`, `/readyz` | Liveness/readiness | public (internal) |
 | GET | `/metrics` | Prometheus | internal network |
 | WS | `/ws/dashboard` | Dashboard event stream | authenticated |
+
+**Widget endpoints, implementation (P1-11):** `app/api/v1/widget.py`, `app/services/widget.py`.
+- `POST /widget/sessions {site_key}`: the site (`widget_sites`, found through `widget_find_site`) must be enabled, the request's `Origin` must be one of its `allowed_origins` (exact match), and the tenant must live in this cell; otherwise one `403` for every case. 10 per minute per IP and 600 per minute per site. Sites are created with `python -m app.cli widget-site` (audited); an admin API and UI come with P1-37.
+- The origin check stops other websites' browsers from using a site key; it authenticates nothing, since any non-browser client can send the right `Origin`. Abuse of this anonymous surface is bounded by the limits in §17.2 (per IP, per session, per site) and LLM spend by the tenant token budget (§10).
+- Sessions are anonymous until host-app `customer_jwt` is built (no task yet). The token (`wst_...`) is returned once and sent as `Authorization: Bearer`; requests with an `Origin` must come from the session's origin.
+- A session is one conversation: its messages go through ChannelService with `external_ref = widget:{sid}` on channel `chat`, so concurrent first messages open one ticket and a message after `closed` opens a linked follow-up (§3.3). Limits (§17.2): 30/min and 300/day per IP, 20/min per session. `Idempotency-Key` as for tickets.
+- `GET /widget/sessions/{sid}/messages` returns the whole conversation: the public messages of every ticket of the session's thread (a closed ticket and its follow-ups).
+- `WS /ws/widget/{sid}`: the first frame must be a text frame `{"type":"auth","token":...}` (≤ 1 KB) within 5 s and the `Origin` must be the session's; close codes `4401` (bad or expired session), `4403` (origin), `4429` (too many connects from the IP, or 3 sockets already open for the session), `1011` (no Redis). It sends `ready`, then the ticket's events filtered for customers (§19), `resync` when the conversation moved to a follow-up ticket, and `ping` every 25 s while renewing the session. Events published between a move and the new subscription are not replayed: the widget refetches history on `ready` and `resync`. Malformed events are logged and skipped. Failed session checks (REST) count per IP like bad API keys. The Redis pool is bounded (`REDIS_MAX_CONNECTIONS`, default 500) because each socket holds a pub/sub connection.
+- CORS: `/api/v1/widget/*` answers any origin without credentials (bearer tokens, no cookies); the origin checks above decide who may use a site. Other paths keep the same-origin default.
+- `POST /widget/sessions/{sid}/handoff` ("Talk to a human", RULE-09) is built with escalation (P1-29).
 
 **Ticket endpoints, implementation (P1-10):** `app/api/v1/tickets.py`, over TicketService and ChannelService (§3.2).
 - Staff and API keys share the routes. A staff message is an agent reply (`public`) or note (`internal`), sent as that user. An API key's message is the customer's next message: it goes through ChannelService, so the status rules of §3.3 apply (an AI run may be queued) and a closed ticket gets a linked follow-up. API keys post public messages only and see public messages only; staff see internal notes.
@@ -1760,6 +1785,7 @@ sequenceDiagram
 ### 16.2 Customer Auth
 
 - Widget session: an anonymous session token (opaque, Redis, 2 h). If the host app passes a signed `customer_jwt`, the customer is identified.
+- **Implementation (P1-11):** a tenant's widget is a `widget_sites` row: a public site key and the exact origins it may run on. Sessions are created only from those origins and stay bound to the one they started on; only the token's sha256 is stored, and the session renews on every use (2 h idle). `customer_jwt` is not built yet: P1-11 sessions are anonymous, so their tickets have no customer and no `identity_verified`.
 - Sensitive actions require `identity_verified`: an OTP to the email on file or a verified host-app JWT.
 
 ### 16.3 RBAC Matrix
@@ -1858,6 +1884,9 @@ def ensure_can_decide(p: Principal, required_role: str, amount_usd: Decimal | No
 |---|---|
 | Widget per IP | 30 msgs/min, 300/day |
 | Widget per session | 20 msgs/min |
+| Widget sessions | 10/min per IP; 600/min per site (P1-11) |
+| Widget WebSocket | 30 connects/min per IP; 3 open sockets per session (P1-11) |
+| Failed widget session checks per IP | 30/min, then `429` before the lookup (P1-11) |
 | Staff user | 600 req/min |
 | API key | configurable (default 600 req/min) |
 | Tenant LLM tokens | daily budget (e.g., 20M tokens) |
@@ -1918,6 +1947,7 @@ Responses include `X-RateLimit-Limit`, `X-RateLimit-Remaining` and `Retry-After`
 
 - The agent worker publishes events to `ws:ticket:{id}` (Redis pub/sub). Event types: `status`, `token`, `message.completed`, `approval.pending`, `escalated`.
 - The API WebSocket endpoint subscribes and forwards to authorised clients. A heartbeat runs every 25 s.
+- Widget clients (P1-11) get only `token` (`text`), `message.completed` (public messages: `message_id`, `body`, `sender_type`, `created_at`, `citations`), `status` (`status`, only the known ticket statuses) and `escalated` (no data); `approval.pending` and unknown events stay staff-only. A staff member's public reply (`POST /tickets/{id}/messages`) is published as `message.completed`, so it reaches the widget live. Pub/sub is best effort; the widget catches up from `GET /widget/sessions/{sid}/messages`.
 - The dashboard subscribes to `ws:tenant:{tid}:events` for inbox and approval updates.
 - Email channel: no streaming; the complete reply is sent through the email adapter, threaded with `In-Reply-To`.
 

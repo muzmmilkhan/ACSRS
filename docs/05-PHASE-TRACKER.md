@@ -29,11 +29,11 @@
 | Phase | Name | Weeks | Tasks | Done | Progress | Status |
 |---|---|---|---|---|---|---|
 | 0 | Discovery & Foundations | W1–W2 | 11 | 11 | 100% | ✅ |
-| 1 | MVP – Co-pilot | W3–W12 | 43 | 10 | 23% | 🟨 |
+| 1 | MVP – Co-pilot | W3–W12 | 43 | 11 | 26% | 🟨 |
 | 2 | Autonomous Tier-1 | W13–W20 | 21 | 0 | 0% | ⬜ |
 | 3 | GA & Multi-Cloud | W21–W24 | 16 | 0 | 0% | ⬜ |
 | 4 | Optimise | W25+ | 7 | 0 | 0% | ⬜ |
-| **Total** | | | **98** | **21** | **21%** | |
+| **Total** | | | **98** | **22** | **22%** | |
 
 ### Milestones
 
@@ -90,7 +90,7 @@
 |---|---|---|---|---|---|---|
 | P1-09 | Ticket & message services + ticket state machine | LLD §3.3, FR-INT-04 | BE | W5 | P1-02 | ✅ |
 | P1-10 | Ticket REST endpoints (create, list, detail, reply, takeover) | LLD §7.2, FR-INT-03 | BE | W6 | P1-09, P1-05 | ✅ |
-| P1-11 | Widget sessions, messages and WebSocket streaming via Redis pub/sub | LLD §7.2, §19, FR-INT-01 | BE | W6 | P1-09 | ⬜ |
+| P1-11 | Widget sessions, messages and WebSocket streaming via Redis pub/sub | LLD §7.2, §19, FR-INT-01 | BE | W6 | P1-09 | ✅ |
 | P1-12 | Inbound email webhook: HMAC check, threading, outbound adapter | FR-INT-02, LLD §17.1 | BE | W7 | P1-09 | ⬜ |
 | P1-13 | Celery workers, queues, per-ticket lock, DLQ | LLD §18 | BE | W6 | P1-01 | ⬜ |
 
@@ -261,3 +261,4 @@ flowchart LR
 | 2026-12-26 | P1-08 audits bootstrap, API key create/revoke, login, logout and refresh-token reuse; builds the backend `GET /audit` (no tracker task had it; P3-09 is the UI); adds triggers so even the owner role cannot update, delete or truncate audit rows. A failed audit write refuses a login; logout and reuse events are best effort. Partition maintenance (no task yet) must create monthly partitions with `audit_log_add_partition()`, which adds the TRUNCATE trigger. Removing rows from the end of a chain is only detected against a head kept outside the DB (`audit-verify --expect-head`) until the WORM export exists (no task yet) | P1-08 | Repo owner |
 | 2026-12-26 | P1-09 ticket rules: takeover from any open status; when a person owns the ticket (`mode = human`) a customer reply goes back to `human_handling`, not the AI; a message after `closed` opens a new ticket linked to the old one (`tickets.follows_ticket_id`; later messages to the closed ticket follow the link); staff and API key changes to tickets are audited, AI and customer-driven ones are not. LLD §3.3 diagram updated | P1-09 | Repo owner |
 | 2026-12-26 | P1-10 ticket API: Idempotency-Key built now (both POSTs); PATCH changes status and assignee only (mode via takeover; AI hand-back and autopilot later); API-key messages are customer messages through ChannelService, and keys see public messages only; `POST /tickets` returns `status: new` and `run_queued`, `agent_run_id` comes with P1-24. Open: attachments accepted only as an empty list until an upload + malware-scan task exists (no task yet) | P1-10 | Repo owner |
+| 2026-12-26 | P1-11 widget: tenants identified by a public site key (`widget_sites`) checked against exact allowed origins, created by CLI (admin API/UI with P1-37); host-app `customer_jwt` deferred (sessions are anonymous; no task yet); `POST /widget/sessions/{sid}/handoff` deferred to P1-29; added `GET /widget/sessions/{sid}/messages` for reconnects and live push of staff public replies | P1-11 | Repo owner |

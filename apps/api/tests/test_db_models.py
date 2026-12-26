@@ -21,7 +21,9 @@ from app.db.schema_filter import include_name, is_partition
 
 API_DIR = Path(__file__).resolve().parents[1]
 LLD = API_DIR.parents[1] / "docs" / "04-LLD.md"
-MIGRATION = API_DIR / "app" / "db" / "migrations" / "versions" / "0001_core_schema.py"
+VERSIONS = API_DIR / "app" / "db" / "migrations" / "versions"
+# Migrations that create tables: the core schema, then tables added later.
+TABLE_MIGRATIONS = ("0001_core_schema.py", "0008_widget_sites.py")
 
 # LLD §4.3: every table with tenant data has a non-null tenant_id.
 TENANT_TABLES = {
@@ -29,6 +31,7 @@ TENANT_TABLES = {
     "proposed_actions", "approval_requests", "action_executions", "escalations",
     "ticket_summaries", "memory_facts", "memory_episodes", "kb_sources", "kb_documents",
     "kb_chunks", "feedback", "audit_log", "policies", "message_templates", "outbox",
+    "widget_sites",
 }  # fmt: skip
 
 
@@ -47,7 +50,13 @@ def test_models_cover_every_lld_table() -> None:
 
 
 def test_migration_creates_every_lld_table() -> None:
-    created = set(re.findall(r"^CREATE TABLE (\w+) \(", MIGRATION.read_text(), re.MULTILINE))
+    created = {
+        name
+        for file in TABLE_MIGRATIONS
+        for name in re.findall(
+            r"^CREATE TABLE (\w+) \(", (VERSIONS / file).read_text(), re.MULTILINE
+        )
+    }
     assert created == lld_tables()
 
 
