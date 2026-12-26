@@ -39,6 +39,23 @@ class Settings(BaseSettings):
     # /readyz is unauthenticated: reuse a result for this long so probes can't flood the stores.
     readiness_cache_s: float = Field(default=2.0, ge=0, le=30)
 
+    # Staff SSO (LLD §16.1): one platform IdP; users are invited per tenant, bound on first login.
+    oidc_issuer: str | None = None
+    oidc_audience: str | None = None  # the web app's OIDC client id
+    # IdP `amr` values of which at least one must be present (e.g. ["mfa"]); empty = not checked.
+    oidc_required_amr: list[str] = Field(default_factory=list)
+
+    # API access tokens (RS256). The signing key is a PEM here; KMS signing comes with deploy.
+    jwt_issuer: str = "acsrp"
+    jwt_audience: str = "acsrp-api"
+    jwt_signing_key: SecretStr | None = None
+    jwt_signing_key_id: str | None = None
+    # The previous public key stays in JWKS during rotation (90 days, LLD §16.1).
+    jwt_previous_public_key: str | None = None
+    jwt_previous_key_id: str | None = None
+    access_token_ttl_s: int = Field(default=900, gt=0, le=3600)
+    refresh_token_ttl_s: int = Field(default=7 * 24 * 3600, gt=0)
+
     # Paths to the RFC 7807 problem types.
     error_type_base: str = "https://acsrp.dev/errors/"
 

@@ -15,7 +15,7 @@ from types import ModuleType
 from typing import Any
 
 import pytest
-from fastapi import FastAPI, Request
+from auth_fakes import EU, US, auth_app, regions
 from fastapi.testclient import TestClient
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
@@ -24,7 +24,6 @@ from app.api.deps import TenantId
 from app.core.config import Settings
 from app.db.models import Base
 from app.db.tenant import SET_TENANT, _scope_transaction, tenant_session
-from app.main import create_app
 
 API_DIR = Path(__file__).resolve().parents[1]
 VERSIONS = API_DIR / "app" / "db" / "migrations" / "versions"
@@ -136,56 +135,58 @@ def test_session_without_tenant_sets_nothing() -> None:
 
 # ---------------------------------------------------------------- tenant dependency
 
-US_TENANT, EU_TENANT, UNKNOWN = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+UNKNOWN = uuid.uuid4()
 
 
-async def regions(tenant_id: uuid.UUID) -> str | None:
-    return {US_TENANT: "us", EU_TENANT: "eu"}.get(tenant_id)
+def tenant_app(lookup: Any = regions) -> tuple[TestClient, Any]:
+    """An app with real access tokens (P1-04); returns the client and a token factory."""
+    a = auth_app()
+    a.app.state.tenant_regions = lookup
 
-
-def tenant_app(lookup: Any = regions) -> TestClient:
-    app: FastAPI = create_app(Settings(app_env="test", cell_region="us"))
-    app.state.tenant_regions = lookup
-
-    @app.middleware("http")
-    async def fake_auth(request: Request, call_next: Any) -> Any:  # stands in for P1-04
-        raw = request.headers.get("x-test-tenant")
-        if raw:
-            request.state.tenant_id = uuid.UUID(raw)
-        return await call_next(request)
-
-    @app.get("/whoami")
+    @a.app.get("/whoami")
     async def whoami(tenant_id: TenantId) -> dict[str, str]:
         return {"tenant_id": str(tenant_id)}
 
-    return TestClient(app)
+    def headers(tenant: uuid.UUID) -> dict[str, str]:
+        user = uuid.uuid4()
+        fid, _ = asyncio.run(a.app.state.sessions.start(user, tenant))
+        token, _ = a.app.state.access_tokens.issue(
+            user_id=user, tenant_id=tenant, roles=[], perms_ver=0, family_id=fid
+        )
+        return {"Authorization": f"Bearer {token}"}
+
+    return TestClient(a.app), headers
 
 
 def test_tenant_from_principal_in_this_region() -> None:
-    r = tenant_app().get("/whoami", headers={"x-test-tenant": str(US_TENANT)})
+    c, headers = tenant_app()
+    r = c.get("/whoami", headers=headers(US))
     assert r.status_code == 200
-    assert r.json() == {"tenant_id": str(US_TENANT)}
+    assert r.json() == {"tenant_id": str(US)}
 
 
-def test_no_tenant_is_401() -> None:
-    r = tenant_app().get("/whoami")
+def test_no_principal_is_401() -> None:
+    c, _ = tenant_app()
+    r = c.get("/whoami")
     assert r.status_code == 401
     assert r.headers["content-type"].startswith("application/problem+json")
 
 
 def test_unknown_tenant_is_401() -> None:
-    assert tenant_app().get("/whoami", headers={"x-test-tenant": str(UNKNOWN)}).status_code == 401
+    c, headers = tenant_app()
+    assert c.get("/whoami", headers=headers(UNKNOWN)).status_code == 401
 
 
 def test_tenant_from_another_region_is_403() -> None:
-    r = tenant_app().get("/whoami", headers={"x-test-tenant": str(EU_TENANT)})
+    c, headers = tenant_app()
+    r = c.get("/whoami", headers=headers(EU))
     assert r.status_code == 403
     assert "another region" in r.json()["detail"]
 
 
 def test_no_database_is_503() -> None:
-    r = tenant_app(lookup=None).get("/whoami", headers={"x-test-tenant": str(US_TENANT)})
-    assert r.status_code == 503
+    c, headers = tenant_app(lookup=None)
+    assert c.get("/whoami", headers=headers(US)).status_code == 503
 
 
 # ---------------------------------------------------------------- readiness guard

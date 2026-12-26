@@ -1,8 +1,9 @@
-"""Request dependencies: the tenant context and a tenant-scoped database session (LLD §3.1, §4.3).
+"""Request dependencies: the principal, the tenant context and a tenant-scoped database session
+(LLD §3.1, §4.3, §16).
 
-The tenant comes from the authenticated principal: from P1-04 on, authentication sets
-`request.state.tenant_id` from the access JWT `tid` claim (§16.1). It is a dependency rather than
-ASGI middleware because authentication itself runs as a dependency, after middleware.
+`get_principal` verifies the Bearer access token, then checks Redis for revocation and a newer
+perms_ver. The tenant is the token's `tid` claim. These are dependencies rather than ASGI
+middleware so that only the routes that need a principal pay for the checks.
 """
 
 from __future__ import annotations
@@ -18,11 +19,48 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings
 from app.core.errors import AuthError, Forbidden, ServiceUnavailable
+from app.core.logging import get_logger
+from app.core.security.sessions import SessionStore
+from app.core.security.tokens import AccessClaims, AccessTokens, InvalidToken
 from app.db.models import Tenant
 from app.db.tenant import tenant_session
 
 # Looks up a tenant's home region; None if the tenant does not exist.
 RegionLookup = Callable[[uuid.UUID], Awaitable[str | None]]
+Principal = AccessClaims  # P1-05 adds the permissions resolved from the roles
+log = get_logger(__name__)
+
+
+def _unauthorized() -> AuthError:
+    return AuthError(headers={"WWW-Authenticate": "Bearer"})
+
+
+async def get_principal(request: Request) -> Principal:
+    tokens: AccessTokens | None = request.app.state.access_tokens
+    sessions: SessionStore | None = request.app.state.sessions
+    if tokens is None or sessions is None:
+        raise ServiceUnavailable("Authentication is not configured")
+    scheme, _, credentials = request.headers.get("authorization", "").partition(" ")
+    if scheme.lower() != "bearer" or not credentials:
+        raise _unauthorized()
+    try:
+        claims = tokens.verify(credentials.strip())
+    except InvalidToken as exc:
+        log.info("auth.access_token_rejected", reason=str(exc))
+        raise _unauthorized() from exc
+    try:
+        revoked, perms_ver = await sessions.access_state(
+            claims.jti, claims.user_id, claims.family_id
+        )
+    except Exception as exc:  # Redis down: fail closed
+        log.warning("auth.session_store_unavailable", error_type=type(exc).__name__)
+        raise ServiceUnavailable("Authentication is unavailable") from exc
+    # Logged out, session revoked or ended, or roles changed since issue.
+    if revoked or claims.perms_ver < perms_ver:
+        raise _unauthorized()
+    request.state.principal = claims
+    structlog.contextvars.bind_contextvars(user_id=str(claims.user_id))
+    return claims
 
 
 def sessionmaker_from(request: Request) -> async_sessionmaker[AsyncSession]:
@@ -60,16 +98,16 @@ def region_lookup(request: Request) -> RegionLookup:
 
 
 async def current_tenant(
-    request: Request, regions: Annotated[RegionLookup, Depends(region_lookup)]
+    request: Request,
+    principal: Annotated[Principal, Depends(get_principal)],
+    regions: Annotated[RegionLookup, Depends(region_lookup)],
 ) -> uuid.UUID:
     """The caller's tenant, checked against this cell's region. Binds it to the log context."""
-    tenant_id = getattr(request.state, "tenant_id", None)
-    if not isinstance(tenant_id, uuid.UUID):
-        raise AuthError()
+    tenant_id = principal.tenant_id
     settings: Settings = request.app.state.settings
     region = await regions(tenant_id)
     if region is None:
-        raise AuthError()
+        raise _unauthorized()
     if region != settings.cell_region:
         # Residency: a tenant's data lives only in its home cell (HLD §14.4).
         raise Forbidden("This tenant is served from another region")
@@ -86,5 +124,6 @@ async def tenant_db(
         yield session
 
 
+CurrentPrincipal = Annotated[Principal, Depends(get_principal)]
 TenantId = Annotated[uuid.UUID, Depends(current_tenant)]
 TenantDB = Annotated[AsyncSession, Depends(tenant_db)]

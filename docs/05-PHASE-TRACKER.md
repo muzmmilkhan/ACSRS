@@ -29,11 +29,11 @@
 | Phase | Name | Weeks | Tasks | Done | Progress | Status |
 |---|---|---|---|---|---|---|
 | 0 | Discovery & Foundations | W1–W2 | 11 | 11 | 100% | ✅ |
-| 1 | MVP – Co-pilot | W3–W12 | 43 | 3 | 7% | 🟨 |
+| 1 | MVP – Co-pilot | W3–W12 | 43 | 4 | 9% | 🟨 |
 | 2 | Autonomous Tier-1 | W13–W20 | 21 | 0 | 0% | ⬜ |
 | 3 | GA & Multi-Cloud | W21–W24 | 16 | 0 | 0% | ⬜ |
 | 4 | Optimise | W25+ | 7 | 0 | 0% | ⬜ |
-| **Total** | | | **98** | **14** | **14%** | |
+| **Total** | | | **98** | **15** | **15%** | |
 
 ### Milestones
 
@@ -78,7 +78,7 @@
 | P1-01 | FastAPI skeleton: config, structured logging, RFC 7807 errors, `/healthz` `/readyz` | LLD §3, §20.1, §26 | BE | W3 | P0-08 | ✅ |
 | P1-02 | SQLAlchemy models + Alembic migrations for the core DDL | LLD §4.2 | BE | W3 | P1-01 | ✅ |
 | P1-03 | Tenant context middleware + Postgres row-level security | LLD §4.3, FR-ADM-06 | BE | W4 | P1-02 | ✅ |
-| P1-04 | OIDC token exchange, access JWT, refresh rotation, revocation | LLD §16.1, FR-ADM-01 | BE | W4 | P1-02 | ⬜ |
+| P1-04 | OIDC token exchange, access JWT, refresh rotation, revocation | LLD §16.1, FR-ADM-01 | BE | W4 | P1-02 | ✅ |
 | P1-05 | RBAC: seed roles/permissions, `require()` dependency | LLD §16.3–16.4, BR-22 | BE | W4 | P1-04 | ⬜ |
 | P1-06 | API keys (argon2id, prefix lookup, scopes) | LLD §17.1 | BE | W5 | P1-05 | ⬜ |
 | P1-07 | Redis sliding-window rate limiter + rate-limit headers | LLD §17.2, FR-ADM-03 | BE | W5 | P1-01 | ⬜ |
@@ -254,3 +254,4 @@ flowchart LR
 | 2026-12-25 | Architecture signed off (BRD/PRD/HLD v1.2, LLD v1.2): all 29 review findings and all 24 verification findings fixed; no open blockers. See docs/07-ARCHITECTURE-REVIEW.md (ACSRP-REV-001) | P0-05 | Repo owner |
 | 2026-12-25 | P0-03 closed with the audit method and tooling (`docs/08-DATA-AUDIT.md`, `scripts/data_audit/audit.py`, tests in CI) because no real data exists yet; the audit runs on real exports as a follow-up before P1-21 and P1-41 | P0-03 | Repo owner |
 | 2026-12-25 | MVP/Beta reach Claude through Amazon Bedrock in the US cell (`us-east-1`), not the direct Anthropic API: in-region inference (Q5) and one processor agreement with AWS. Direct API needs its own DPA before it is enabled. LLD §10.2/§24 and HLD §15 updated | P0-11 | Repo owner |
+| 2026-12-26 | Staff accounts are invite-only: a tenant admin creates the user first, the first login with a verified email binds the IdP subject, and logging in never creates users. One platform IdP (`OIDC_ISSUER`); an email invited to several tenants picks one with `tenant_id`. LLD §16.1 | P1-04 | Repo owner |

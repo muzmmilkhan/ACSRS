@@ -598,7 +598,7 @@ CREATE POLICY tenant_update ON eval_runs FOR UPDATE TO app_role
 ```
 
 - The API and workers set `set_config('app.tenant_id', :tenant, true)` (the bindable form of `SET LOCAL`) at the start of each transaction. If it is not set, `current_setting(..., true)` returns NULL, or `''` on a connection where an earlier transaction set it; `NULLIF(..., '')` turns both into NULL, so no rows match and a missing tenant fails closed. In the code, a session from `app/db/tenant.py::tenant_session()` does this in an `after_begin` hook, so every transaction of the session is scoped, including one a service opens after a commit.
-- The tenant comes from the authenticated principal (`tid` claim, §16.1) through the `current_tenant` dependency (`app/api/deps.py`). It also refuses a tenant whose `region` is not this cell's `CELL_REGION` (403, HLD §14.4) and binds `tenant_id` to the log context. It is a dependency, not ASGI middleware, because authentication runs as a dependency.
+- The tenant comes from the authenticated principal (`tid` claim of the access token verified by `get_principal`, §16.1) through the `current_tenant` dependency (`app/api/deps.py`). It also refuses a tenant whose `region` is not this cell's `CELL_REGION` (403, HLD §14.4) and binds `tenant_id` to the log context. It is a dependency, not ASGI middleware, because authentication runs as a dependency.
 - The application connects as a login role `IN ROLE app_role`, which does not own the tables and has no `BYPASSRLS`; `FORCE` keeps the policies on even for the owner. Migrations run as a separate owner role (`MIGRATION_DATABASE_URL`, §24). `app_role`, `graph_role` (member of `app_role`), `outbox_relay` and `eval_writer` are `NOLOGIN` group roles created by migration `0002`; each environment creates its login users in them. Outside `local`/`test`, `/readyz` fails if the API's role is a superuser, has `BYPASSRLS`, is not a member of `app_role`, or owns tables. `app_role` gets `USAGE` (not `SELECT`) on the sequences, so it can insert but not read the shared counters.
 - `app_role` has `SELECT, INSERT` only on `audit_log` (append-only, BR-23) and no grant on partitions (`messages_default`, `audit_log_default`, later monthly ones), so partitions cannot be read around the parent's policy.
 - Child rows copy `tenant_id` from their parent on insert. A trigger rejects a child whose `tenant_id` differs from its parent's (for example a `messages` row whose ticket belongs to another tenant). Foreign-key checks bypass RLS, so this trigger (`enforce_parent_tenant`, one per child-to-parent reference) is what stops a reference to another tenant's row: it looks the parent up under the caller's RLS and treats "not visible" as a foreign-key violation. A unit test fails if a reference between tenant tables has no trigger, or a tenant table has no policy.
@@ -634,6 +634,11 @@ The checkpoint tables have no `tenant_id`, so RLS cannot protect them. They are 
 | `queue:*` | Celery internals | – | Job queues: `agent`, `ingest`, `learn`, `eval`, `notify`, `system`, plus `dlq` (§18) |
 | `session:widget:{sid}` | HASH | 2 h | Customer widget session |
 | `revoked:jti:{jti}` | STRING | token exp | JWT revocation list |
+| `refresh:{fid}:family` | HASH (`user_id`, `tenant_id`, `revoked`) | 7 d from login, never renewed | Refresh token family = one login session with an absolute lifetime (§16.1). `{fid}` is a Cluster hash tag |
+| `refresh:{fid}:tok:{sha256(token)}` | HASH (`used`) | rest of the family's lifetime | One refresh token of the family; only its hash is stored |
+| `permsver:{user_id}` | STRING (int) | – | Bumped when a user's roles change; access tokens with an older `perms_ver` are refused |
+| `oidc:nonce:{sha256(nonce)}` | STRING | 10 min | Login nonce issued by `/auth/nonce`, used up by the exchange |
+| `oidc:used:{sha256(id_token)}` | STRING | id_token exp + 60 s | An IdP id_token is exchanged at most once |
 
 ---
 
@@ -690,10 +695,12 @@ The checkpoint tables have no `tenant_id`, so RLS cannot protect them. They are 
 
 | Method | Path | Description | Permission |
 |---|---|---|---|
-| POST | `/auth/token/exchange` | Exchange OIDC id_token for API JWT + refresh | public |
-| POST | `/auth/refresh` | Rotate refresh token | authenticated |
-| POST | `/auth/logout` | Revoke tokens | authenticated |
+| POST | `/auth/nonce` | Start a login: nonce for the IdP request, bound to the browser by cookie | public |
+| POST | `/auth/token/exchange` | Exchange OIDC id_token for API JWT + refresh | login cookie |
+| POST | `/auth/refresh` | Rotate refresh token | refresh cookie + `X-Requested-With` |
+| POST | `/auth/logout` | Revoke tokens | authenticated, or refresh cookie + `X-Requested-With` |
 | GET | `/me` | Current user, roles, permissions | authenticated |
+| GET | `/.well-known/jwks.json` (outside `/api/v1`) | Public keys for access tokens | public |
 | POST | `/widget/sessions` | Create customer chat session | public (rate-limited) |
 | POST | `/widget/sessions/{sid}/messages` | Customer sends message | widget session |
 | POST | `/widget/sessions/{sid}/handoff` | "Talk to a human" button (RULE-09): escalates at once, no LLM call | widget session |
@@ -1697,6 +1704,16 @@ sequenceDiagram
 
 **Refresh rotation:** each refresh issues a new token and invalidates the old one. If an old token is reused, the whole token family is revoked.
 
+**Implementation (P1-04):**
+- **Invite-only staff accounts (decision 2026-12-26).** A tenant admin creates the user (email, roles) first; logging in never creates a user. The first login with `email_verified = true` binds the IdP `sub` to the invited row (`users.idp_subject`); later logins match on `sub`. An unknown, disabled or other-region user gets `403`. If the verified email is invited to several tenants, the exchange returns `409 tenant-choice-required` with `tenant_ids`, and the client retries with `tenant_id`. Because `idp_subject` is unique, one IdP identity can be bound in one tenant only.
+- **Lookup before the tenant is known.** `auth_find_staff(subject, email)` (migration `0003`) is a `SECURITY DEFINER` function owned by `auth_lookup`, a `NOLOGIN` role that may read five columns of `users` through its own policy (no `BYPASSRLS`). `app_role` can only execute it; binding and role loading then run tenant-scoped.
+- **id_token checks:** signature against the IdP JWKS from discovery (discovery `issuer` must equal `OIDC_ISSUER`), alg `RS256`/`ES256` only, `iss`, `aud` (and `azp` if several audiences), `exp`/`iat` with 60 s leeway, `nonce`, and optional `OIDC_REQUIRED_AMR`. Unknown `kid`s refetch the JWKS at most once a minute. Each id_token is exchanged once (`oidc:used`), claimed only when the login goes ahead, so a `409` can be retried. While the IdP is unreachable, cached keys keep being used (fetch retried after 30 s). `email_verified` may be a boolean or the string `"true"`.
+- **Nonce bound to the browser (login CSRF).** The web client calls `POST /auth/nonce`, passes the nonce in the IdP authorization request and gets it back in the id_token. The API also sets it as cookie `acsrp_login` (`HttpOnly; Secure; SameSite=Strict; Path=/api/v1/auth`, 10 min) and the exchange takes the nonce from that cookie, not from the body. An id_token obtained in another browser carries another nonce and is refused.
+- **Access JWT:** RS256 (one algorithm across AWS KMS, Azure Key Vault and GCP KMS). Until KMS signing lands with deploy, the key is a PEM in `JWT_SIGNING_KEY` (secret). Claims add `sid`, the refresh family (session) the token came from. `get_principal` verifies signature, `kid`, `iss`, `aud`, `exp`, then checks `revoked:jti`, `permsver` and the family's `revoked` flag in Redis in one round trip; a revoked or ended session stops its access tokens at once. Redis down means `503` (fail closed).
+- **Refresh token:** opaque `rt1.<family>.<secret>`, stored as a SHA-256 in Redis (§5); rotation is one Lua script. The family has an absolute lifetime of `REFRESH_TOKEN_TTL_S` (7 days) from login; rotation does not extend it. It is sent only as cookie `acsrp_refresh` (`HttpOnly; Secure; SameSite=Strict; Path=/api/v1/auth`). `/auth/refresh` also needs an `X-Requested-With` header. A refresh checks the user's status and region before rotating, so a database error does not use up the token; a disabled user's family is revoked. Two tabs refreshing with the same token at once count as reuse, so the web client must single-flight refreshes (P1-32).
+- **Logout** revokes the access `jti` until its expiry and the refresh family, and clears the cookie. It also works with the refresh cookie alone (with `X-Requested-With`), so a user whose access token expired can still log out.
+- **Follow-ups:** disabling a user or changing their roles must bump `permsver:{user_id}` (P1-05, P1-37), so their access tokens stop within one request rather than at expiry. Login and refresh are rate-limited per IP by P1-07 (§17.2, 10/min for auth endpoints).
+
 ### 16.2 Customer Auth
 
 - Widget session: an anonymous session token (opaque, Redis, 2 h). If the host app passes a signed `customer_jwt`, the customer is identified.
@@ -2040,7 +2057,10 @@ reviewed rather than done.
 | `ANTHROPIC_API_KEY` | (secret) | Only if the direct API provider is enabled; not used in MVP/Beta. Bedrock uses the pod's IAM role (IRSA), no key |
 | `EMBEDDING_MODEL` / `RERANK_MODEL` | `bge-m3` / `bge-reranker-v2-m3` | Retrieval models |
 | `OIDC_ISSUER` / `OIDC_AUDIENCE` | `https://login...` | Staff SSO |
-| `JWT_SIGNING_KEY_ID` | `kms://...` | Signing key reference |
+| `OIDC_REQUIRED_AMR` | `["mfa"]` | IdP `amr` values of which one must be present (empty: not checked) |
+| `JWT_SIGNING_KEY` / `JWT_SIGNING_KEY_ID` | PEM (secret) / `2026-12` | RS256 signing key and its `kid`; KMS reference (`kms://...`) once KMS signing lands |
+| `JWT_PREVIOUS_PUBLIC_KEY` / `JWT_PREVIOUS_KEY_ID` | PEM / `2026-09` | Previous key, kept in JWKS for 90 days after rotation |
+| `ACCESS_TOKEN_TTL_S` / `REFRESH_TOKEN_TTL_S` | `900` / `604800` | Token lifetimes |
 | `MCP_SERVERS` | `crm=https://mcp-crm:8080/mcp,...` | MCP registry |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | `http://otel-collector:4317` | Telemetry |
 | `LANGFUSE_HOST` / keys | | LLM tracing |
