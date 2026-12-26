@@ -29,11 +29,11 @@
 | Phase | Name | Weeks | Tasks | Done | Progress | Status |
 |---|---|---|---|---|---|---|
 | 0 | Discovery & Foundations | W1–W2 | 11 | 11 | 100% | ✅ |
-| 1 | MVP – Co-pilot | W3–W12 | 43 | 8 | 19% | 🟨 |
+| 1 | MVP – Co-pilot | W3–W12 | 43 | 9 | 21% | 🟨 |
 | 2 | Autonomous Tier-1 | W13–W20 | 21 | 0 | 0% | ⬜ |
 | 3 | GA & Multi-Cloud | W21–W24 | 16 | 0 | 0% | ⬜ |
 | 4 | Optimise | W25+ | 7 | 0 | 0% | ⬜ |
-| **Total** | | | **98** | **19** | **19%** | |
+| **Total** | | | **98** | **20** | **20%** | |
 
 ### Milestones
 
@@ -88,7 +88,7 @@
 
 | ID | Task | Refs | Owner | Wk | Depends | Status |
 |---|---|---|---|---|---|---|
-| P1-09 | Ticket & message services + ticket state machine | LLD §3.3, FR-INT-04 | BE | W5 | P1-02 | ⬜ |
+| P1-09 | Ticket & message services + ticket state machine | LLD §3.3, FR-INT-04 | BE | W5 | P1-02 | ✅ |
 | P1-10 | Ticket REST endpoints (create, list, detail, reply, takeover) | LLD §7.2, FR-INT-03 | BE | W6 | P1-09, P1-05 | ⬜ |
 | P1-11 | Widget sessions, messages and WebSocket streaming via Redis pub/sub | LLD §7.2, §19, FR-INT-01 | BE | W6 | P1-09 | ⬜ |
 | P1-12 | Inbound email webhook: HMAC check, threading, outbound adapter | FR-INT-02, LLD §17.1 | BE | W7 | P1-09 | ⬜ |
@@ -259,3 +259,4 @@ flowchart LR
 | 2026-12-26 | P1-06 adds list (`GET`) and revoke (`DELETE /admin/api-keys/{id}`) next to create, and limits API key scopes to the `service` role's permissions (no admin, approval or privacy permissions on keys) | P1-06 | Repo owner |
 | 2026-12-26 | P1-07: auth endpoint limits are 10/min per IP per endpoint (not shared); a new 30/min limit on failed API key authentications (malformed/unknown keys per IP, wrong secrets per key and IP; after review, access tokens and expired or revoked credentials are not counted, so shared office IPs are not locked out); the limiter fails open when Redis is down; no tenant-wide request cap (FR-ADM-03's tenant scope is the LLM token budget). Deployments must set `FORWARDED_ALLOW_IPS` | P1-07 | Repo owner |
 | 2026-12-26 | P1-08 audits bootstrap, API key create/revoke, login, logout and refresh-token reuse; builds the backend `GET /audit` (no tracker task had it; P3-09 is the UI); adds triggers so even the owner role cannot update, delete or truncate audit rows. A failed audit write refuses a login; logout and reuse events are best effort. Partition maintenance (no task yet) must create monthly partitions with `audit_log_add_partition()`, which adds the TRUNCATE trigger. Removing rows from the end of a chain is only detected against a head kept outside the DB (`audit-verify --expect-head`) until the WORM export exists (no task yet) | P1-08 | Repo owner |
+| 2026-12-26 | P1-09 ticket rules: takeover from any open status; when a person owns the ticket (`mode = human`) a customer reply goes back to `human_handling`, not the AI; a message after `closed` opens a new ticket linked to the old one (`tickets.follows_ticket_id`; later messages to the closed ticket follow the link); staff and API key changes to tickets are audited, AI and customer-driven ones are not. LLD §3.3 diagram updated | P1-09 | Repo owner |

@@ -38,6 +38,8 @@ def load_migration(name: str) -> ModuleType:
 
 
 rls = load_migration("0002_row_level_security")
+# Later migrations that add a reference between tenant tables add its trigger too.
+LATER_REFS = load_migration("0007_ticket_threading").PARENT_REFS
 
 
 def tenant_tables() -> set[str]:
@@ -60,8 +62,8 @@ def test_triggers_cover_every_reference_between_tenant_tables() -> None:
         for fk in Base.metadata.tables[name].foreign_keys
         if fk.column.table.name in tables
     }
-    assert set(rls.PARENT_REFS) == expected
-    for child, column, _ in rls.PARENT_REFS:
+    assert set(rls.PARENT_REFS) | set(LATER_REFS) == expected
+    for child, column, _ in (*rls.PARENT_REFS, *LATER_REFS):
         (fk,) = Base.metadata.tables[child].c[column].foreign_keys
         assert fk.column.name == "id"
 

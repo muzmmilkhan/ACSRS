@@ -120,6 +120,10 @@ class Ticket(Base):
         ARRAY(Text), nullable=False, server_default=EMPTY_TEXT_ARRAY
     )
     external_ref: Mapped[str | None] = mapped_column(Text)  # email thread id / external ticket id
+    # The closed ticket this one continues (ChannelService); same tenant (trigger).
+    follows_ticket_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("tickets.id", ondelete="SET NULL")
+    )
     created_at: Mapped[datetime] = created_at()
     updated_at: Mapped[datetime] = mapped_column(TZ, nullable=False, server_default=NOW)
     resolved_at: Mapped[datetime | None] = mapped_column(TZ)
@@ -136,6 +140,19 @@ Index(
     Ticket.created_at.desc(),
 )
 Index("ix_tickets_customer", Ticket.customer_id, Ticket.created_at.desc())
+# Channel threading (§3.2 ChannelService): the open ticket of an email thread or external id.
+Index(
+    "ix_tickets_external_ref",
+    Ticket.tenant_id,
+    Ticket.channel,
+    Ticket.external_ref,
+    postgresql_where=text("external_ref IS NOT NULL"),
+)
+Index(
+    "ix_tickets_follows",
+    Ticket.follows_ticket_id,
+    postgresql_where=text("follows_ticket_id IS NOT NULL"),
+)
 
 
 class Message(Base):

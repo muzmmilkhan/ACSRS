@@ -82,6 +82,8 @@ def test_partial_indexes_match_lld() -> None:
         "ux_memory_fact_active": (True, "is_active"),
         "ux_policies_active": (True, "is_active"),
         "ix_outbox_unpublished": (False, "published_at IS NULL"),
+        "ix_tickets_external_ref": (False, "external_ref IS NOT NULL"),
+        "ix_tickets_follows": (False, "follows_ticket_id IS NOT NULL"),
     }
     for name, (unique, where) in expected.items():
         ix: Index = indexes[name]

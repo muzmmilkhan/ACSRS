@@ -5,7 +5,7 @@
 | Field | Value |
 |---|---|
 | Document ID | ACSRP-LLD-001 |
-| Version | 1.5 |
+| Version | 1.6 |
 | Status | Draft for Review |
 | Date | 2026-12-26 |
 | Owner | Engineering Leads (Backend, AI, Frontend, Platform) |
@@ -19,6 +19,7 @@
 | 1.3 | 2026-12-26 | Engineering Leads | Phase 1 implementation notes (P1-02 to P1-06): DB roles and RLS details (§4.3), Redis auth keys (§5), auth endpoints and API key list/revoke (§7.1, §7.2), staff auth (§16.1), RBAC implementation (§16.3, §16.4), API keys and the unique `api_keys.key_prefix` (§4.2, §17.1), config (§24) |
 | 1.4 | 2026-12-26 | Engineering Leads | Rate limiting (P1-07): per-endpoint auth limits, a failed API key limit, implementation note (§17.2); rate-limit settings and `FORWARDED_ALLOW_IPS` (§24) |
 | 1.5 | 2026-12-26 | Engineering Leads | Audit log (P1-08): implementation note and immutability triggers (§4.3), `GET /audit` filters and pagination (§7.2), audited bootstrap and API key actions (§16.4, §17.1) |
+| 1.6 | 2026-12-26 | Engineering Leads | Tickets (P1-09): takeover and human-mode edges in the state machine and its implementation note (§3.3); `ix_tickets_external_ref` for threading and `tickets.follows_ticket_id` for closed-ticket follow-ups (§4.2) |
 
 ---
 
@@ -138,8 +139,24 @@ stateDiagram-v2
     human_handling --> resolved
     resolved --> closed: 48h no reopen
     resolved --> ai_processing: customer reopens
+    new --> human_handling: takeover
+    ai_processing --> human_handling: takeover
+    awaiting_approval --> human_handling: takeover
+    awaiting_customer --> human_handling: customer replies (mode=human) / takeover
+    resolved --> human_handling: customer reopens (mode=human) / takeover
     closed --> [*]
 ```
+
+**Implementation (P1-09):** `app/services/tickets.py` (TicketService) and `app/services/channels.py` (ChannelService); `TRANSITIONS` is the diagram above, and a unit test fails if they differ.
+- A ticket starts `new` with its first `run_agent` written to `outbox` in the same transaction; the worker moves it to `ai_processing` when the run starts.
+- A customer's public reply on `awaiting_customer` or `resolved` goes to the AI (`ai_processing`, run queued) or, when `mode = human` (takeover, or escalation, §8.6), to `human_handling` with no run. In other open statuses it is only stored for the graph (§18.2). A staff member's public reply on `human_handling` moves it to `awaiting_customer`; internal notes change nothing.
+- Takeover works from any open status: `mode = human`, the staff member assigned, `clarify_rounds` reset. It is the only way into `human_handling` from outside the service (`change_status` refuses it), so `mode` always says who owns the ticket. Stopping a running or interrupted AI run is AgentRunService's job (P1-24); the worker re-reads `mode` and `status` before starting a queued run and skips it once a person owns the ticket.
+- `closed` is final. ChannelService opens a new ticket for a later message, with `follows_ticket_id` pointing at the closed one and keeping its subject, `external_ref` and, when the message names none, its customer. Later messages to the closed ticket, by id or by thread, follow that link to the open follow-up (up to 20 links), so one conversation stays on one ticket. The closed ticket's row lock makes concurrent messages open one follow-up; thread lookups also take an advisory lock per (tenant, channel, `external_ref`), so a new thread's first messages cannot open two tickets.
+- A `ticket_id` from a channel must belong to the sender. The caller checks it; `expect_customer` makes ChannelService report another customer's ticket as not found.
+- Customers are matched by `external_id`, then email (CITEXT); an email-only customer gains the CRM id on first sight, and an email already held by a customer with another CRM id gives a new customer without the email rather than merging two CRM records.
+- Staff messages (`sender_type = agent`) must name the actor, so their status changes are audited.
+- Audited: takeover, assignment and status changes made by staff or API keys (`ticket.taken_over`, `ticket.assigned`, `ticket.status_changed`). AI and customer-driven changes are not.
+- `close_resolved()` closes a tenant's tickets resolved more than 48 h ago (the `auto_close_resolved` task, §18.1, runs it per tenant). It is a system sweep: not audited, no outbox row.
 
 ---
 
@@ -275,6 +292,7 @@ CREATE TABLE tickets (
   human_confirm_asked_at TIMESTAMPTZ,          -- RULE-09: AI already asked "do you want a person?"
   risk_flags      TEXT[] NOT NULL DEFAULT '{}',  -- sticky hard flags seen on this ticket (§8.6)
   external_ref    TEXT,                       -- email thread id / ext ticket id
+  follows_ticket_id UUID REFERENCES tickets(id) ON DELETE SET NULL,  -- closed ticket this one continues (P1-09)
   created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
   resolved_at     TIMESTAMPTZ,
@@ -282,6 +300,8 @@ CREATE TABLE tickets (
 );
 CREATE INDEX ix_tickets_tenant_status ON tickets (tenant_id, status, severity, created_at DESC);
 CREATE INDEX ix_tickets_customer ON tickets (customer_id, created_at DESC);
+CREATE INDEX ix_tickets_external_ref ON tickets (tenant_id, channel, external_ref) WHERE external_ref IS NOT NULL;  -- threading (P1-09)
+CREATE INDEX ix_tickets_follows ON tickets (follows_ticket_id) WHERE follows_ticket_id IS NOT NULL;  -- follow-ups (P1-09)
 
 CREATE TABLE messages (
   id           UUID NOT NULL DEFAULT gen_random_uuid(),
