@@ -62,6 +62,16 @@ MIGRATION_DATABASE_URL=postgresql+asyncpg://acsrp:<POSTGRES_PASSWORD>@localhost:
 DATABASE_URL=postgresql+asyncpg://acsrp_app:<password>@localhost:5432/acsrp
 ```
 
+### First tenant and admin
+
+Staff accounts are invite-only. After the migrations, create a tenant and invite its first admin (from `apps/api`, with `DATABASE_URL` set to the compose user):
+
+```bash
+uv run python -m app.cli bootstrap --tenant-name "Local Dev" --admin-email you@example.com
+```
+
+The first login with that (verified) email at the IdP binds the account. Running the command again reports the existing tenant.
+
 ## Notes
 
 - Ports bind to `127.0.0.1` only. Credentials in `.env.example` are for local use only.

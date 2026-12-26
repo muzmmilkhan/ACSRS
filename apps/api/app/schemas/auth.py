@@ -31,3 +31,4 @@ class MeOut(BaseModel):
     email: str
     display_name: str | None
     roles: list[str]
+    permissions: list[str]

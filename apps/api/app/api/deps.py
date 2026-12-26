@@ -10,7 +10,8 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
-from typing import Annotated
+from dataclasses import dataclass, field
+from typing import Annotated, Any
 
 import structlog
 from fastapi import Depends, Request
@@ -20,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.core.config import Settings
 from app.core.errors import AuthError, Forbidden, ServiceUnavailable
 from app.core.logging import get_logger
+from app.core.security import rbac
 from app.core.security.sessions import SessionStore
 from app.core.security.tokens import AccessClaims, AccessTokens, InvalidToken
 from app.db.models import Tenant
@@ -27,8 +29,19 @@ from app.db.tenant import tenant_session
 
 # Looks up a tenant's home region; None if the tenant does not exist.
 RegionLookup = Callable[[uuid.UUID], Awaitable[str | None]]
-Principal = AccessClaims  # P1-05 adds the permissions resolved from the roles
 log = get_logger(__name__)
+
+
+@dataclass(frozen=True)
+class Principal(AccessClaims):
+    """The verified caller: token claims plus the permissions its roles grant (§16.3)."""
+
+    permissions: frozenset[str] = field(default_factory=frozenset)
+
+    @classmethod
+    def from_claims(cls, claims: AccessClaims) -> Principal:
+        fields = {name: getattr(claims, name) for name in AccessClaims.__dataclass_fields__}
+        return cls(**fields, permissions=rbac.permissions_for(claims.roles))
 
 
 def _unauthorized() -> AuthError:
@@ -58,9 +71,34 @@ async def get_principal(request: Request) -> Principal:
     # Logged out, session revoked or ended, or roles changed since issue.
     if revoked or claims.perms_ver < perms_ver:
         raise _unauthorized()
-    request.state.principal = claims
+    principal = Principal.from_claims(claims)
+    request.state.principal = principal
     structlog.contextvars.bind_contextvars(user_id=str(claims.user_id))
-    return claims
+    return principal
+
+
+REQUIRED_PERMISSIONS = "__acsrp_permissions__"
+
+
+def require(*perms: str) -> Callable[..., Awaitable[Principal]]:
+    """Route dependency: the principal must hold every permission in `perms` (§16.4).
+
+    @router.get("/tickets", dependencies=[Depends(require("tickets:read"))])
+    async def list_tickets(p: Annotated[Principal, Depends(require("tickets:read"))]): ...
+    """
+    if not perms:
+        raise ValueError("require() needs at least one permission")
+    rbac.missing(frozenset(), *perms)  # unknown codes fail at import time, not per request
+
+    async def dependency(
+        principal: Annotated[Principal, Depends(get_principal)],
+    ) -> Principal:
+        rbac.ensure(principal.permissions, *perms)
+        return principal
+
+    marked: Any = dependency
+    setattr(marked, REQUIRED_PERMISSIONS, perms)  # read by the route coverage test
+    return dependency
 
 
 def sessionmaker_from(request: Request) -> async_sessionmaker[AsyncSession]:

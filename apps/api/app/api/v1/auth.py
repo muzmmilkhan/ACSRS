@@ -169,6 +169,7 @@ async def me(principal: CurrentPrincipal, db: TenantDB) -> MeOut:
         email=user.email,
         display_name=user.display_name,
         roles=list(principal.roles),
+        permissions=sorted(principal.permissions),
     )
 
 

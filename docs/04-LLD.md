@@ -1746,6 +1746,8 @@ sequenceDiagram
 | admin:* (incl. `admin:policies`, `admin:users`, `admin:api_keys`, `admin:autopilot`, `admin:templates`) | – | – | – | – | ✔ | – | – |
 | audit:read | – | – | ✔ | – | ✔ | ✔ | – |
 
+**Implementation (P1-05):** `app/core/security/rbac.py` holds this matrix and is the runtime source: a principal's permissions are resolved from the roles in its access token, with no database round trip. Migration `0004` seeds the same rows into `roles`, `permissions` and `role_permissions`. Those tables are a mirror for reporting and audit; nothing reads them to authorise a request, and editing them changes nothing until the code changes. Downgrading `0004` deletes every role assignment. A unit test parses this table and fails if the code differs, and another fails if the seed differs; a matrix change is a new migration plus a code change. Role names follow FR-ADM-02 (`knowledge_mgr` above is `knowledge_manager`). The PRD's `customer` is not seeded: customers act through widget sessions (§16.2).
+
 ### 16.4 FastAPI Enforcement
 
 ```python
@@ -1789,6 +1791,9 @@ def ensure_can_decide(p: Principal, required_role: str, amount_usd: Decimal | No
 
 - The policy engine decides who may approve (§14.2); the API only checks the principal against `required_role`. A `supervisor` approval (3+ refunds, `delete_account`, amounts over USD 1,000) cannot be decided by a senior agent.
 - An edit that raises the amount (or otherwise changes the policy outcome) is checked again, so a senior agent cannot approve USD 600 and edit it to USD 5,000.
+- **Implementation (P1-05):** `require(*perms)` and `Principal` are in `app/api/deps.py`; `ensure` and `ensure_can_decide` are in `app/core/security/rbac.py`. An unknown permission code in `require()` fails at import. A unit test fails if any route under `/api/v1` has no `require()`, except the auth endpoints and `/me` (§17.1). Changing a user's roles or disabling them must call `SessionStore.bump_perms_ver(user_id)`.
+- **First admin:** staff accounts are invite-only (§16.1), so `python -m app.cli bootstrap --tenant-name ... --admin-email ...` creates a tenant and invites its first admin. It runs as the owner role in one transaction, matches tenant names case-insensitively and is idempotent; later users are invited by that admin. It writes no `audit_log` row yet: the hash-chained writer is P1-08, which adds a `tenant.bootstrapped` entry here.
+- **Senior cap (RULE-01):** `ensure_can_decide` applies the USD 1,000 cap to approvals the policy engine routed to `senior_agent`. An approval routed to `agent` has no amount cap at this layer, so the policy engine must route any amount-bearing action above the agent limit to `senior_agent` or `supervisor` (§14). A missing, negative or non-finite amount on a senior approval is refused.
 
 ---
 

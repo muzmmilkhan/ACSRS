@@ -192,6 +192,11 @@ class SessionStore:
     async def perms_ver(self, user_id: uuid.UUID) -> int:
         return int(await self.redis.get(f"permsver:{user_id}") or 0)
 
+    async def bump_perms_ver(self, user_id: uuid.UUID) -> int:
+        """Call after changing a user's roles or disabling them: their access tokens stop at the
+        next request instead of at expiry, and the next refresh picks up the new roles."""
+        return int(await self.redis.incr(f"permsver:{user_id}"))
+
     # ------------------------------------------------------------ login nonce and replay
 
     async def new_nonce(self) -> str:

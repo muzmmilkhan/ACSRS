@@ -1,0 +1,203 @@
+"""Operator commands. Run from apps/api:
+
+  uv run python -m app.cli bootstrap --tenant-name "Acme" --admin-email admin@acme.test
+
+`bootstrap` creates a tenant and invites its first admin, so the first person can log in (staff
+accounts are invite-only, LLD §16.1). Later users are invited by that admin. It connects with
+MIGRATION_DATABASE_URL (else DATABASE_URL): the owner role, since app_role cannot create tenants.
+It is idempotent and atomic: everything is created in one transaction, and a run with the same
+tenant name and email reports the existing rows. Downgrading migration 0004 removes every role
+assignment, so run this again after re-seeding.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import os
+import re
+import sys
+import uuid
+from dataclasses import dataclass
+
+import redis.asyncio as aioredis
+from sqlalchemy import func, select, text
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
+from app.core.logging import get_logger
+from app.core.security.rbac import ADMIN
+from app.core.security.sessions import SessionStore
+from app.db.models import Role, Tenant, User, UserRole
+from app.db.tenant import SET_TENANT
+
+log = get_logger("app.cli")
+
+
+EMAIL = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
+
+
+@dataclass(frozen=True)
+class Bootstrapped:
+    tenant_id: uuid.UUID
+    user_id: uuid.UUID
+    created: bool  # a new tenant and admin
+    promoted: bool  # an existing user was given the admin role
+
+
+async def bootstrap(
+    factory: async_sessionmaker[AsyncSession],
+    *,
+    tenant_name: str,
+    region: str,
+    admin_email: str,
+    display_name: str | None = None,
+) -> Bootstrapped:
+    """Creates the tenant and its first admin in one transaction, or reports them if they exist.
+
+    Raises ValueError for anything the operator must resolve.
+    """
+    email = admin_email.strip()
+    if not EMAIL.fullmatch(email):
+        raise ValueError("admin email is not a valid email address")
+    name = tenant_name.strip()
+    if not name:
+        raise ValueError("tenant name is empty")
+
+    async with factory() as session, session.begin():
+        # One bootstrap per tenant name at a time (tenants.name is not unique).
+        await session.execute(
+            text("SELECT pg_advisory_xact_lock(hashtext('bootstrap:' || lower(:name)))"),
+            {"name": name},
+        )
+        role_id = await session.scalar(select(Role.id).where(Role.name == ADMIN))
+        if role_id is None:
+            raise ValueError("roles are not seeded: run `alembic upgrade head` first")
+
+        existing = (
+            await session.scalars(select(Tenant).where(func.lower(Tenant.name) == name.lower()))
+        ).all()
+        for tenant in existing:
+            await _scope(session, tenant.id)
+            user = await session.scalar(select(User).where(func.lower(User.email) == email.lower()))
+            if user is None:
+                continue
+            if tenant.region != region:
+                raise ValueError(f"tenant {tenant.id} exists in region {tenant.region}")
+            if user.status != "active":
+                raise ValueError(f"user {user.id} is {user.status}; not granting admin")
+            promoted = await _grant_admin(session, user.id, role_id)
+            return Bootstrapped(tenant.id, user.id, created=False, promoted=promoted)
+        if existing:
+            raise ValueError(
+                f"{len(existing)} tenant(s) named {name!r} exist without this admin; "
+                "invite them from the existing admin, or use another name"
+            )
+
+        tenant_id = uuid.uuid4()
+        session.add(Tenant(id=tenant_id, name=name, region=region))
+        await session.flush()
+        await _scope(session, tenant_id)  # users and user_roles are FORCEd: scope this tenant
+        user = User(tenant_id=tenant_id, email=email, display_name=display_name)
+        session.add(user)
+        await session.flush()
+        await _grant_admin(session, user.id, role_id)
+        user_id = user.id
+    log.info("bootstrap.tenant_created", tenant_id=str(tenant_id), user_id=str(user_id))
+    return Bootstrapped(tenant_id, user_id, created=True, promoted=False)
+
+
+async def _scope(session: AsyncSession, tenant_id: uuid.UUID) -> None:
+    await session.execute(SET_TENANT, {"tenant_id": str(tenant_id)})
+
+
+async def _grant_admin(session: AsyncSession, user_id: uuid.UUID, role_id: int) -> bool:
+    """Adds the admin role if missing. True if it was added."""
+    present = await session.scalar(
+        select(UserRole).where(UserRole.user_id == user_id, UserRole.role_id == role_id)
+    )
+    if present is not None:
+        return False
+    session.add(UserRole(user_id=user_id, role_id=role_id))
+    await session.flush()
+    return True
+
+
+async def _bump_perms_ver(user_id: uuid.UUID) -> str | None:
+    """Stops the user's current access tokens (their roles changed). Returns a problem or None."""
+    url = os.environ.get("REDIS_URL")
+    if not url:
+        return "REDIS_URL is not set"
+    try:
+        client = aioredis.from_url(url)
+        try:
+            await SessionStore(client, refresh_ttl_s=1).bump_perms_ver(user_id)
+        finally:
+            await client.aclose()
+    except Exception as exc:  # the DB change is committed: report it, don't fail
+        return f"Redis failed ({type(exc).__name__})"
+    return None
+
+
+def _database_url() -> str:
+    url = os.environ.get("MIGRATION_DATABASE_URL")
+    if url:
+        return url
+    url = os.environ.get("DATABASE_URL")
+    if not url:
+        raise SystemExit("Set MIGRATION_DATABASE_URL (the owner role)")
+    print(
+        "warning: MIGRATION_DATABASE_URL is not set; using DATABASE_URL, which must be the "
+        "owner role (app_role cannot create tenants)",
+        file=sys.stderr,
+    )
+    return url
+
+
+async def _run_bootstrap(args: argparse.Namespace) -> int:
+    engine = create_async_engine(_database_url())
+    try:
+        result = await bootstrap(
+            async_sessionmaker(engine, expire_on_commit=False),
+            tenant_name=args.tenant_name,
+            region=args.region,
+            admin_email=args.admin_email,
+            display_name=args.display_name,
+        )
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    except SQLAlchemyError as exc:
+        # No traceback: it can carry the connection URL or the email.
+        print(f"error: database error ({type(exc).__name__}); nothing was changed", file=sys.stderr)
+        return 1
+    finally:
+        await engine.dispose()
+    problem = await _bump_perms_ver(result.user_id) if result.promoted else None
+    if problem:
+        print(
+            f"warning: the promotion is saved, but {problem}, so the user's current access "
+            "tokens keep their old roles until they expire (up to 15 min)",
+            file=sys.stderr,
+        )
+    state = "created" if result.created else ("promoted" if result.promoted else "already exists")
+    print(f"tenant {result.tenant_id} / admin {result.user_id} ({state})")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m app.cli")
+    commands = parser.add_subparsers(dest="command", required=True)
+    boot = commands.add_parser("bootstrap", help="create a tenant and invite its first admin")
+    boot.add_argument("--tenant-name", required=True)
+    boot.add_argument("--admin-email", required=True)
+    boot.add_argument("--region", choices=["us", "eu"], default="us")
+    boot.add_argument("--display-name")
+    args = parser.parse_args(argv)
+    if args.command == "bootstrap":
+        return asyncio.run(_run_bootstrap(args))
+    return 2  # pragma: no cover - argparse rejects unknown commands
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
