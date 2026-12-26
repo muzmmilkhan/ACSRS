@@ -25,8 +25,11 @@ from app.api.deps import (
     CurrentPrincipal,
     Principal,
     TenantDB,
+    audit_recorder,
     authenticate_staff,
+    client_ip,
     limit_auth_endpoint,
+    request_id,
 )
 from app.core.config import Settings
 from app.core.errors import AuthError, Forbidden, NotFound, ServiceUnavailable
@@ -119,7 +122,13 @@ async def exchange(
     service: Annotated[AuthService, Depends(auth_service)],
     login_nonce: Annotated[str | None, Cookie(alias=LOGIN_COOKIE)] = None,
 ) -> TokenOut:
-    issued = await service.exchange(body.id_token, nonce=login_nonce, tenant_hint=body.tenant_id)
+    issued = await service.exchange(
+        body.id_token,
+        nonce=login_nonce,
+        tenant_hint=body.tenant_id,
+        ip=client_ip(request),
+        trace_id=request_id(request),
+    )
     response.delete_cookie(LOGIN_COOKIE, path=AUTH_PATH, secure=True, httponly=True)
     return _respond(response, request.app.state.settings, issued)
 
@@ -138,7 +147,9 @@ async def refresh(
     if not refresh_token:
         raise AuthError("No refresh token")
     try:
-        issued = await service.refresh(refresh_token)
+        issued = await service.refresh(
+            refresh_token, ip=client_ip(request), trace_id=request_id(request)
+        )
     except AuthError as exc:
         # The error response is built by the handler, so carry the cookie removal on the error.
         raise AuthError(exc.detail, headers={"Set-Cookie": _clearing_cookie()}) from exc
@@ -156,6 +167,7 @@ async def optional_principal(request: Request) -> Principal | None:
 
 @router.post("/auth/logout", status_code=204, dependencies=[Depends(limit_auth_endpoint("logout"))])
 async def do_logout(
+    request: Request,
     principal: Annotated[Principal | None, Depends(optional_principal)],
     sessions: Annotated[SessionStore, Depends(session_store)],
     refresh_token: Annotated[str | None, Cookie(alias=REFRESH_COOKIE)] = None,
@@ -165,7 +177,14 @@ async def do_logout(
         if not refresh_token:
             raise AuthError("Not logged in", headers={"WWW-Authenticate": "Bearer"})
         _require_fetch(x_requested_with)  # acting on the cookie alone: same rule as refresh
-    await logout(sessions, principal, refresh_token)
+    await logout(
+        sessions,
+        principal,
+        refresh_token,
+        audit=audit_recorder(request),
+        ip=client_ip(request),
+        trace_id=request_id(request),
+    )
     response = Response(status_code=204)
     _clear_cookie(response)
     return response

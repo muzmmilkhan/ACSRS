@@ -23,6 +23,8 @@ from app.core.security.sessions import RefreshRejected, RefreshSession, SessionS
 from app.core.security.tokens import AccessClaims, AccessTokens
 from app.db.models import Role, User, UserRole
 from app.db.tenant import tenant_session
+from app.services import audit
+from app.services.audit import Actor, AuditEvent, AuditRecorder
 
 log = get_logger(__name__)
 
@@ -65,12 +67,22 @@ class IssuedTokens:
     refresh_token: str
 
 
+LoginEvent = Callable[["StaffUser"], AuditEvent]  # builds the auth.login event for the user
+
+
 class StaffDirectory(Protocol):
     async def find(self, subject: str, email: str | None) -> list[Candidate]: ...
 
     async def activate(
-        self, candidate: Candidate, *, subject: str, name: str | None
-    ) -> StaffUser | None: ...
+        self,
+        candidate: Candidate,
+        *,
+        subject: str,
+        name: str | None,
+        login_event: LoginEvent,
+    ) -> StaffUser | None:
+        """Binds the subject on first login and audits the login in the same transaction."""
+        ...
 
     async def load(self, user_id: uuid.UUID, tenant_id: uuid.UUID) -> StaffUser | None: ...
 
@@ -120,7 +132,12 @@ class PostgresStaffDirectory:
         return StaffUser(user.id, user.tenant_id, user.status, sorted(roles))
 
     async def activate(
-        self, candidate: Candidate, *, subject: str, name: str | None
+        self,
+        candidate: Candidate,
+        *,
+        subject: str,
+        name: str | None,
+        login_event: LoginEvent,
     ) -> StaffUser | None:
         async with tenant_session(self._factory, candidate.tenant_id) as session:
             try:
@@ -145,7 +162,11 @@ class PostgresStaffDirectory:
                     stored = await session.scalar(
                         select(User.idp_subject).where(User.id == candidate.user_id)
                     )
-                    return user if stored == subject else None
+                    if stored != subject:
+                        return None
+                    # Same transaction as the binding: neither commits without the other.
+                    await audit.append(session, candidate.tenant_id, login_event(user))
+                    return user
             except IntegrityError:  # subject already bound to another user
                 return None
 
@@ -164,7 +185,9 @@ class AuthService:
         sessions: SessionStore,
         regions: RegionLookup,
         cell_region: str,
+        audit: AuditRecorder,
     ) -> None:
+        self.audit = audit
         self.oidc = oidc
         self.directory = directory
         self.tokens = tokens
@@ -172,13 +195,36 @@ class AuthService:
         self.regions = regions
         self.cell_region = cell_region
 
-    async def _rotate_or_refuse(self, refresh_token: str) -> tuple[str, RefreshSession]:
+    async def _rotate_or_refuse(
+        self, refresh_token: str, ip: str | None = None, trace_id: str | None = None
+    ) -> tuple[str, RefreshSession]:
         try:
             return await self.sessions.rotate(refresh_token)
         except RefreshRejected as exc:
             if exc.outcome == "reuse":
                 log.warning("auth.refresh_reuse_detected")  # the family is now revoked
+                await self._audit_reuse(refresh_token, ip, trace_id)
             raise AuthError("Invalid refresh token") from exc
+
+    async def _audit_reuse(self, refresh_token: str, ip: str | None, trace_id: str | None) -> None:
+        """Best effort: the family is already revoked, which is what protects the user."""
+        try:
+            family = await self.sessions.family_of(refresh_token)
+            if family is None:
+                return
+            # One row per family: further replays add nothing to the evidence.
+            ttl = self.sessions.refresh_ttl_s
+            if not await self.sessions.first_reuse_report(family.family_id, ttl):
+                return
+            actor = Actor("user", str(family.user_id), ip, trace_id)
+            await self.audit(
+                family.tenant_id,
+                actor.event("auth.refresh_reuse_detected", "session", family.family_id),
+            )
+        except Exception as exc:
+            log.error(
+                "audit.write_failed", action="auth.refresh_reuse_detected", error=type(exc).__name__
+            )
 
     async def _check_region(self, tenant_id: uuid.UUID) -> None:
         region = await self.regions(tenant_id)
@@ -206,7 +252,13 @@ class AuthService:
         return await self.sessions.new_nonce()
 
     async def exchange(
-        self, id_token: str, *, nonce: str | None, tenant_hint: uuid.UUID | None
+        self,
+        id_token: str,
+        *,
+        nonce: str | None,
+        tenant_hint: uuid.UUID | None,
+        ip: str | None = None,
+        trace_id: str | None = None,
     ) -> IssuedTokens:
         """`nonce` comes from the browser's login cookie (set by /auth/nonce), so an id_token
         obtained by someone else cannot be exchanged in this browser (login CSRF)."""
@@ -232,7 +284,26 @@ class AuthService:
         if not await self.sessions.consume_login(nonce, id_token, idt.exp):
             log.warning("auth.id_token_replayed")
             raise AuthError("Invalid id_token")
-        user = await self.directory.activate(chosen, subject=idt.subject, name=idt.name)
+
+        def login_event(user: StaffUser) -> AuditEvent:
+            return Actor("user", str(user.user_id), ip, trace_id).event(
+                "auth.login",
+                "user",
+                str(user.user_id),
+                {"first_login": not chosen.bound, "roles": sorted(user.roles)},
+            )
+
+        # The login is audited with the binding, before tokens exist: if the write fails, the
+        # login is refused and the binding rolled back (FR-ADM-05).
+        try:
+            user = await self.directory.activate(
+                chosen, subject=idt.subject, name=idt.name, login_event=login_event
+            )
+        except AppError:
+            raise
+        except Exception as exc:
+            log.error("audit.write_failed", action="auth.login", error=type(exc).__name__)
+            raise ServiceUnavailable("Login is unavailable, retry shortly") from exc
         if user is None or user.status != "active":
             raise Forbidden(NO_ACCESS)
         issued = await self._issue(user)
@@ -244,20 +315,22 @@ class AuthService:
         )
         return issued
 
-    async def refresh(self, refresh_token: str) -> IssuedTokens:
+    async def refresh(
+        self, refresh_token: str, *, ip: str | None = None, trace_id: str | None = None
+    ) -> IssuedTokens:
         # Check the user before rotating: if the database fails here, the token is not used up,
         # and the client's retry is not mistaken for a replay.
         peeked = await self.sessions.peek(refresh_token)
         if peeked is None:
             # Unknown, already used or revoked. rotate() records a replay (revoking the family).
-            await self._rotate_or_refuse(refresh_token)
+            await self._rotate_or_refuse(refresh_token, ip, trace_id)
             raise AuthError("Invalid refresh token")
         user = await self.directory.load(peeked.user_id, peeked.tenant_id)
         if user is None or user.status != "active":
             await self.sessions.revoke_family(peeked.family_id)
             raise AuthError("Invalid refresh token")
         await self._check_region(user.tenant_id)
-        new_refresh, session = await self._rotate_or_refuse(refresh_token)
+        new_refresh, session = await self._rotate_or_refuse(refresh_token, ip, trace_id)
         if session.family_id != peeked.family_id:  # cannot happen: the family is in the token
             raise AuthError("Invalid refresh token")
         issued = await self._issue(user, (session.family_id, new_refresh))
@@ -266,7 +339,13 @@ class AuthService:
 
 
 async def logout(
-    sessions: SessionStore, claims: AccessClaims | None, refresh_token: str | None
+    sessions: SessionStore,
+    claims: AccessClaims | None,
+    refresh_token: str | None,
+    *,
+    audit: AuditRecorder | None = None,
+    ip: str | None = None,
+    trace_id: str | None = None,
 ) -> None:
     """Ends the session. Revoking the family also stops every access token issued from it.
 
@@ -274,6 +353,8 @@ async def logout(
     expired), or both. A refresh cookie of another user is ignored.
     """
     user_id = claims.user_id if claims is not None else None
+    tenant_id = claims.tenant_id if claims is not None else None
+    family_id = claims.family_id if claims is not None else None
     if claims is not None:
         await sessions.revoke_access(claims.jti, claims.exp)
         await sessions.revoke_family(claims.family_id)
@@ -281,5 +362,15 @@ async def logout(
         family = await sessions.family_of(refresh_token)
         if family is not None and (claims is None or family.user_id == claims.user_id):
             await sessions.revoke_family(family.family_id)
-            user_id = family.user_id
+            user_id, tenant_id, family_id = family.user_id, family.tenant_id, family.family_id
     log.info("auth.logout", user_id=str(user_id) if user_id else None)
+    if audit is not None and user_id is not None and tenant_id is not None:
+        try:  # best effort: logout must always succeed, the session is already revoked
+            await audit(
+                tenant_id,
+                Actor("user", str(user_id), ip, trace_id).event(
+                    "auth.logout", "session", family_id
+                ),
+            )
+        except Exception as exc:
+            log.error("audit.write_failed", action="auth.logout", error=type(exc).__name__)

@@ -28,6 +28,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.core.security.sessions import RefreshRejected, SessionStore
+from app.services.audit import Actor, AuditEvent, InvalidAuditEvent
 from app.services.auth import Candidate, PostgresStaffDirectory
 
 OWNER_URL = os.environ.get("MIGRATION_DATABASE_URL") or os.environ.get("DATABASE_URL")
@@ -140,14 +141,37 @@ def test_app_role_still_sees_no_users_directly(users: dict[str, uuid.UUID]) -> N
     assert asyncio.run(go()) == 0
 
 
+def login_event(user: Any) -> AuditEvent:
+    return Actor("user", str(user.user_id)).event("auth.login", "user", str(user.user_id))
+
+
+@needs_db
+def test_a_failed_login_audit_rolls_the_binding_back(users: dict[str, uuid.UUID]) -> None:
+    candidate = Candidate(users["t2"], T2, "active", bound=False)
+
+    def broken(user: Any) -> AuditEvent:
+        return Actor("user", "x").event("auth.login", "user", details={"bad": float("nan")})
+
+    async def go(d: PostgresStaffDirectory) -> Any:
+        with pytest.raises(InvalidAuditEvent):
+            await d.activate(candidate, subject="idp|bob", name=None, login_event=broken)
+        return await d.find("idp|bob", None)
+
+    assert with_directory(go) == []  # not bound: the binding rolled back with the audit row
+
+
 @needs_db
 def test_first_login_binds_subject_and_loads_roles(users: dict[str, uuid.UUID]) -> None:
     candidate = Candidate(users["t1"], T1, "active", bound=False)
 
     async def go(d: PostgresStaffDirectory) -> Any:
-        user = await d.activate(candidate, subject="idp|alice", name="Alice")
+        user = await d.activate(
+            candidate, subject="idp|alice", name="Alice", login_event=login_event
+        )
         by_subject = await d.find("idp|alice", "shared@example.test")
-        rebind = await d.activate(candidate, subject="idp|mallory", name=None)
+        rebind = await d.activate(
+            candidate, subject="idp|mallory", name=None, login_event=login_event
+        )
         loaded = await d.load(users["t1"], T1)
         wrong_tenant = await d.load(users["t1"], T2)
         return user, by_subject, rebind, loaded, wrong_tenant

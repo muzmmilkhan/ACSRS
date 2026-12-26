@@ -35,6 +35,7 @@ from app.core.security.sessions import SessionStore
 from app.core.security.tokens import AccessClaims, AccessTokens, InvalidToken
 from app.db.models import Tenant
 from app.db.tenant import tenant_session
+from app.services.audit import Actor, AuditRecorder
 
 # Looks up a tenant's home region; None if the tenant does not exist.
 RegionLookup = Callable[[uuid.UUID], Awaitable[str | None]]
@@ -75,6 +76,24 @@ class Caller:
 
 def _unauthorized() -> AuthError:
     return AuthError(headers={"WWW-Authenticate": "Bearer"})
+
+
+def request_id(request: Request) -> str | None:
+    return getattr(request.state, "request_id", None)
+
+
+def audit_recorder(request: Request) -> AuditRecorder | None:
+    recorder: AuditRecorder | None = getattr(request.app.state, "audit", None)
+    return recorder
+
+
+def actor_of(request: Request, caller: Caller) -> Actor:
+    """The audit actor for a gated request: the staff user or the API key."""
+    if caller.api_key_id is not None:
+        return Actor(
+            "service", f"api_key:{caller.api_key_id}", client_ip(request), request_id(request)
+        )
+    return Actor("user", str(caller.user_id), client_ip(request), request_id(request))
 
 
 def client_ip(request: Request) -> str:

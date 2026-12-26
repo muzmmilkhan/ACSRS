@@ -166,6 +166,10 @@ class SessionStore:
         values = {_text(k): _text(v) for k, v in family.items()}
         return RefreshSession(fid, uuid.UUID(values["user_id"]), uuid.UUID(values["tenant_id"]))
 
+    async def first_reuse_report(self, family_id: str, ttl_s: int) -> bool:
+        """True once per family: replays of a revoked family are audited only the first time."""
+        return bool(await self.redis.set(f"reuse_reported:{{{family_id}}}", 1, nx=True, ex=ttl_s))
+
     async def revoke_family(self, family_id: str) -> None:
         await self._revoke(keys=[_family_key(family_id)])
 

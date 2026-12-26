@@ -1,6 +1,7 @@
 """Operator commands. Run from apps/api:
 
   uv run python -m app.cli bootstrap --tenant-name "Acme" --admin-email admin@acme.test
+  uv run python -m app.cli audit-verify --tenant-id <uuid>   # exit 3 if the chain is broken
 
 `bootstrap` creates a tenant and invites its first admin, so the first person can log in (staff
 accounts are invite-only, LLD §16.1). Later users are invited by that admin. It connects with
@@ -30,6 +31,8 @@ from app.core.security.rbac import ADMIN
 from app.core.security.sessions import SessionStore
 from app.db.models import Role, Tenant, User, UserRole
 from app.db.tenant import SET_TENANT
+from app.services import audit
+from app.services.audit import SYSTEM_BOOTSTRAP
 
 log = get_logger("app.cli")
 
@@ -87,6 +90,14 @@ async def bootstrap(
             if user.status != "active":
                 raise ValueError(f"user {user.id} is {user.status}; not granting admin")
             promoted = await _grant_admin(session, user.id, role_id)
+            if promoted:
+                await audit.append(
+                    session,
+                    tenant.id,
+                    SYSTEM_BOOTSTRAP.event(
+                        "user.role_granted", "user", str(user.id), {"role": ADMIN}
+                    ),
+                )
             return Bootstrapped(tenant.id, user.id, created=False, promoted=promoted)
         if existing:
             raise ValueError(
@@ -103,6 +114,16 @@ async def bootstrap(
         await session.flush()
         await _grant_admin(session, user.id, role_id)
         user_id = user.id
+        await audit.append(
+            session,
+            tenant_id,
+            SYSTEM_BOOTSTRAP.event(
+                "tenant.bootstrapped",
+                "tenant",
+                str(tenant_id),
+                {"region": region, "admin_user_id": str(user_id), "role": ADMIN},
+            ),
+        )
     log.info("bootstrap.tenant_created", tenant_id=str(tenant_id), user_id=str(user_id))
     return Bootstrapped(tenant_id, user_id, created=True, promoted=False)
 
@@ -185,6 +206,41 @@ async def _run_bootstrap(args: argparse.Namespace) -> int:
     return 0
 
 
+async def _run_audit_verify(args: argparse.Namespace) -> int:
+    try:
+        tenant_id = uuid.UUID(args.tenant_id)
+    except ValueError:
+        print("error: --tenant-id is not a UUID", file=sys.stderr)
+        return 1
+    expected: tuple[int, str] | None = None
+    if args.expect_head:
+        seq, _, digest = args.expect_head.partition(":")
+        if not seq.isdigit() or not re.fullmatch(r"[0-9a-f]{64}", digest):
+            print("error: --expect-head must be SEQ:SHA256HEX", file=sys.stderr)
+            return 1
+        expected = (int(seq), digest)
+    engine = create_async_engine(_database_url())
+    try:
+        async with async_sessionmaker(engine)() as session, session.begin():
+            await _scope(session, tenant_id)  # audit_log is FORCEd: scope this tenant
+            report = await audit.verify_chain(session, tenant_id, expected_head=expected)
+    except SQLAlchemyError as exc:
+        print(f"error: database error ({type(exc).__name__})", file=sys.stderr)
+        return 1
+    finally:
+        await engine.dispose()
+    if report.ok:
+        start = f" from #{report.first_seq}" if report.first_seq not in (None, 1) else ""
+        print(f"ok: {report.checked} audit rows verified{start}")
+        if report.head_seq is not None:
+            # Keep this line outside the database; pass it as --expect-head next time to also
+            # detect rows removed from the end.
+            print(f"head: {report.head_seq}:{report.head_hash}")
+        return 0
+    print(f"BROKEN at #{report.broken_at}: {report.reason} ({report.checked} rows ok before it)")
+    return 3
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m app.cli")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -193,9 +249,14 @@ def main(argv: list[str] | None = None) -> int:
     boot.add_argument("--admin-email", required=True)
     boot.add_argument("--region", choices=["us", "eu"], default="us")
     boot.add_argument("--display-name")
+    check = commands.add_parser("audit-verify", help="recompute a tenant's audit hash chain")
+    check.add_argument("--tenant-id", required=True)
+    check.add_argument("--expect-head", help="SEQ:HASH printed by an earlier run")
     args = parser.parse_args(argv)
     if args.command == "bootstrap":
         return asyncio.run(_run_bootstrap(args))
+    if args.command == "audit-verify":
+        return asyncio.run(_run_audit_verify(args))
     return 2  # pragma: no cover - argparse rejects unknown commands
 
 
